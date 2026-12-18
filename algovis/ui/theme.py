@@ -67,6 +67,19 @@ QComboBox::drop-down { border: none; width: 22px; }
 QComboBox QAbstractItemView { background: $PANEL; border: 1px solid $BORDER;
                               selection-background-color: $ACCENT; outline: none; }
 
+QPushButton#speed { padding: 7px 0; min-width: 40px; border-radius: 6px; color: $MUTED; font-weight: 600; }
+QPushButton#speed:hover { color: $TEXT; }
+QPushButton#speed:checked { background: $ACCENT; border-color: $ACCENT; color: white; }
+QPushButton#toggle { padding: 7px 14px; color: $MUTED; }
+QPushButton#toggle:checked { background: $ACCENT; border-color: $ACCENT; color: white; font-weight: 600; }
+
+QFrame#tile { background: $PANEL; border: 1px solid $BORDER; border-radius: 10px; }
+QFrame#tile QLabel { background: transparent; }
+QLabel#tileValue { font-size: 22px; font-weight: 700; }
+QLabel#tileSub { color: $MUTED; font-size: 11px; }
+QProgressBar { background: $BORDER; border: none; border-radius: 2px; max-height: 4px; min-height: 4px; }
+QProgressBar::chunk { background: $ACCENT_2; border-radius: 2px; }
+
 QSlider::groove:horizontal { height: 6px; background: $BORDER; border-radius: 3px; }
 QSlider::sub-page:horizontal { background: $ACCENT; border-radius: 3px; }
 QSlider::handle:horizontal { background: white; width: 16px; margin: -5px 0; border-radius: 8px; }
@@ -90,4 +103,5 @@ STYLESHEET = _QSS.substitute(
     TEXT=TEXT,
     MUTED=MUTED,
     ACCENT=ACCENT,
+    ACCENT_2=ACCENT_2,
 )

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import random
+from typing import Optional
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -16,8 +18,22 @@ from PySide6.QtWidgets import (
 )
 
 from algovis.algorithms.sorting import ALGORITHMS, COMPARE, PIVOT, SORTED, SWAP, WRITE
+from algovis.sound import SoundEngine
 from algovis.ui import theme
-from algovis.ui.widgets import labeled, make_button, make_card, make_slider
+from algovis.ui.widgets import (
+    SpeedSelector,
+    StatTile,
+    fmt_int,
+    labeled,
+    make_button,
+    make_card,
+    make_slider,
+    ranking_html,
+    stats_row,
+)
+
+BASE_RATE = 60.0  # opérations par seconde à la vitesse ×1
+SWEEP_INTERVAL_MS = 12  # balayage final
 
 
 class SortCanvas(QWidget):
@@ -29,7 +45,7 @@ class SortCanvas(QWidget):
         self.highlight: dict[int, str] = {}
         self.sorted_idx: set[int] = set()
         self.pivot = -1
-        self.setMinimumHeight(320)
+        self.setMinimumHeight(250)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def _bar_color(self, index: int, value: int, max_value: int) -> QColor:
@@ -71,8 +87,9 @@ class SortCanvas(QWidget):
 
 
 class SortingTab(QWidget):
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, sound: Optional[SoundEngine] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self.sound = sound
         self.canvas = SortCanvas()
         self._gen = None
         self._initial: list[int] = []
@@ -80,10 +97,16 @@ class SortingTab(QWidget):
         self._finished = False
         self._acc = 0.0
         self._comparisons = self._swaps = self._writes = 0
+        self._scores: dict[str, int] = {}  # algorithme -> opérations, sur le tableau courant
+        self._sweep_pos = 0
 
+        self._clock = QElapsedTimer()
         self.timer = QTimer(self)
         self.timer.setInterval(16)  # ~60 images par seconde
         self.timer.timeout.connect(self._tick)
+        self.sweep_timer = QTimer(self)
+        self.sweep_timer.setInterval(SWEEP_INTERVAL_MS)
+        self.sweep_timer.timeout.connect(self._sweep_tick)
 
         self._build_ui()
         self._on_algo_changed()
@@ -103,7 +126,7 @@ class SortingTab(QWidget):
         self.size_label.setObjectName("stats")
         self.size_slider.valueChanged.connect(self._on_size_changed)
 
-        self.speed_slider = make_slider(1, 100, 55)
+        self.speed_selector = SpeedSelector(default=1.0)
 
         self.btn_run = make_button("Lancer", primary=True, tooltip="Lancer / mettre en pause (Espace)")
         self.btn_step = make_button("Pas à pas", tooltip="Avancer d'une seule opération")
@@ -122,22 +145,34 @@ class SortingTab(QWidget):
         size_layout.addWidget(self.size_label)
 
         controls = make_card()
-        row = QHBoxLayout(controls)
-        row.setContentsMargins(16, 12, 16, 12)
-        row.setSpacing(18)
-        row.addWidget(labeled("Algorithme", self.algo_box))
-        row.addWidget(labeled("Taille du tableau", size_box))
-        row.addWidget(labeled("Vitesse", self.speed_slider))
-        row.addStretch(1)
-        row.addWidget(self.btn_shuffle)
-        row.addWidget(self.btn_reset)
-        row.addWidget(self.btn_step)
-        row.addWidget(self.btn_run)
+        card_layout = QVBoxLayout(controls)
+        card_layout.setContentsMargins(16, 12, 16, 12)
+        card_layout.setSpacing(10)
+        top = QHBoxLayout()
+        top.setSpacing(22)
+        top.addWidget(labeled("Algorithme", self.algo_box))
+        top.addWidget(labeled("Taille du tableau", size_box))
+        top.addWidget(labeled("Vitesse", self.speed_selector))
+        top.addStretch(1)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(10)
+        bottom.addWidget(self.btn_shuffle)
+        bottom.addWidget(self.btn_reset)
+        bottom.addStretch(1)
+        bottom.addWidget(self.btn_step)
+        bottom.addWidget(self.btn_run)
+        card_layout.addLayout(top)
+        card_layout.addLayout(bottom)
+
+        self.t_compare = StatTile("Comparaisons")
+        self.t_moves = StatTile("Déplacements")
+        self.t_total = StatTile("Opérations totales")
+        self.t_placed = StatTile("Éléments bien placés", with_bar=True)
 
         self.info_label = QLabel()
         self.info_label.setObjectName("muted")
-        self.stats_label = QLabel()
-        self.stats_label.setObjectName("stats")
+        self.rank_label = QLabel()
+        self.rank_label.setTextFormat(Qt.RichText)
         legend = QLabel(
             f"<span style='color:#ffffff'>■</span> comparaison &nbsp; "
             f"<span style='color:{theme.DANGER}'>■</span> échange / écriture &nbsp; "
@@ -146,28 +181,31 @@ class SortingTab(QWidget):
         )
         legend.setObjectName("muted")
 
-        footer = QHBoxLayout()
-        footer.addWidget(self.stats_label)
-        footer.addStretch(1)
-        footer.addWidget(legend)
+        info_row = QHBoxLayout()
+        info_row.addWidget(self.info_label)
+        info_row.addStretch(1)
+        info_row.addWidget(legend)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 12, 0, 0)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
         layout.addWidget(controls)
         layout.addWidget(self.canvas, 1)
-        layout.addWidget(self.info_label)
-        layout.addLayout(footer)
+        layout.addLayout(stats_row([self.t_compare, self.t_moves, self.t_total, self.t_placed]))
+        layout.addLayout(info_row)
+        layout.addWidget(self.rank_label)
 
     # -------------------------------------------------------------- données
     def new_array(self) -> None:
         values = list(range(1, self.size_slider.value() + 1))
         random.shuffle(values)
         self._initial = values
+        self._scores.clear()
         self.restore()
 
     def restore(self) -> None:
         """Remet le tableau mélangé initial (permet de comparer deux algorithmes)."""
+        self.sweep_timer.stop()
         self._gen = None
         self._finished = False
         self._acc = 0.0
@@ -235,12 +273,23 @@ class SortingTab(QWidget):
             self.canvas.highlight[last.i] = last.kind
             if last.j >= 0:
                 self.canvas.highlight[last.j] = last.kind
+            self._play_note(last)
         self._update_stats()
         self.canvas.update()
 
+    def _play_note(self, step) -> None:
+        """La hauteur de la note suit la valeur des barres touchées : grave = petit, aigu = grand."""
+        if self.sound is None:
+            return
+        values = self.canvas.values
+        a = values[step.i]
+        b = values[step.j] if step.j >= 0 else a
+        timbre = "pluck" if step.kind in (SWAP, WRITE) else "soft"
+        self.sound.play(timbre, (a + b) / 2 / len(values))
+
     def _tick(self) -> None:
-        # Vitesse exponentielle : de ~6 opérations/s à ~15 000 opérations/s.
-        self._acc += 0.1 * 10 ** (self.speed_slider.value() / 100 * 3.4)
+        dt = min(self._clock.restart() / 1000.0, 0.1)  # temps réel écoulé, plafonné après une mise en veille
+        self._acc += BASE_RATE * self.speed_selector.value * dt
         count = int(self._acc)
         self._acc -= count
         if count:
@@ -250,20 +299,41 @@ class SortingTab(QWidget):
         self._finished = True
         self.canvas.highlight = {}
         self.canvas.pivot = -1
-        self.canvas.sorted_idx = set(range(len(self.canvas.values)))
         self._set_running(False)
+        self._scores[self.algo_box.currentText()] = self._comparisons + self._swaps + self._writes
+        self._start_sweep()
         self._update_stats()
+
+    def _start_sweep(self) -> None:
+        """Petit balayage de victoire : les barres passent au vert de gauche à droite, en musique."""
+        self._sweep_pos = 0
+        self.canvas.sorted_idx = set()
+        self.sweep_timer.start()
+
+    def _sweep_tick(self) -> None:
+        values = self.canvas.values
+        n = len(values)
+        end = min(n, self._sweep_pos + max(1, n // 50))
+        self.canvas.sorted_idx.update(range(self._sweep_pos, end))
+        self._sweep_pos = end
+        if self.sound is not None and end:
+            self.sound.play("soft", values[end - 1] / n)
+        if end >= n:
+            self.sweep_timer.stop()
+            if self.sound is not None:
+                self.sound.jingle("win")
         self.canvas.update()
 
     def _set_running(self, running: bool) -> None:
         self._running = running
         if running:
+            self._clock.restart()
             self.timer.start()
             self.btn_run.setText("Pause")
         else:
             self.timer.stop()
             started = self._gen is not None and not self._finished
-            self.btn_run.setText("Reprendre" if started else "Lancer")
+            self.btn_run.setText("Reprendre" if started else ("Relancer" if self._finished else "Lancer"))
 
     # ---------------------------------------------------------------- infos
     def _on_algo_changed(self) -> None:
@@ -277,11 +347,32 @@ class SortingTab(QWidget):
         self.new_array()
 
     def _update_stats(self) -> None:
-        text = f"Comparaisons : {self._comparisons}"
-        if self._swaps:
-            text += f"     Échanges : {self._swaps}"
-        if self._writes:
-            text += f"     Écritures : {self._writes}"
-        if self._finished:
-            text += "     ✔ Trié"
-        self.stats_label.setText(text)
+        values = self.canvas.values
+        n = len(values)
+        moves = self._swaps + self._writes
+        total = self._comparisons + moves
+
+        self.t_compare.set(
+            fmt_int(self._comparisons),
+            f"{self._comparisons / n:.1f} par élément" if n else "",
+        )
+        self.t_moves.set(fmt_int(moves), f"{fmt_int(self._swaps)} échanges · {fmt_int(self._writes)} écritures")
+        nlogn = round(n * math.log2(n)) if n > 1 else 0
+        self.t_total.set(fmt_int(total), f"repères : n log n ≈ {fmt_int(nlogn)} · n² = {fmt_int(n * n)}")
+
+        placed = sum(1 for i, v in enumerate(values) if v == i + 1)
+        done = self._finished
+        self.t_placed.set(
+            f"{round(100 * placed / n) if n else 0} %",
+            "✔ trié !" if done else f"{placed} sur {n}",
+            progress=placed / n if n else 0.0,
+            color=theme.OK if done else None,
+        )
+
+        ranking = sorted(self._scores.items(), key=lambda item: item[1])
+        self.rank_label.setText(
+            ranking_html(
+                [(name, f"{fmt_int(ops)} op.") for name, ops in ranking],
+                "Lancez plusieurs algorithmes sur le même tableau (bouton « Même tableau ») pour les comparer.",
+            )
+        )
