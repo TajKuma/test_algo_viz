@@ -10,12 +10,13 @@ from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QProgres
 
 from algovis.game.levels import WORLDS, levels_of
 from algovis.game.model import CHOOSE, MISSION, PREDICT
-from algovis.game.progress import Progress, player_level, xp_bounds
+from algovis.game.progress import MAX_XP, RANKS, Progress, rank_bounds, rank_index
 from algovis.ui.adventure.parts import Card, draw_stars, rounded
 from algovis.ui.widgets import make_button
 
-KIND_LABEL = {MISSION: "MISSION", CHOOSE: "CHOIX", PREDICT: "PRÉDICTION"}
 KIND_COLOR = {MISSION: "#22d3ee", CHOOSE: "#a78bfa", PREDICT: "#f472b6"}
+BOSS_COLOR = "#fb4d6d"
+FINAL_COLOR = "#fbbf24"
 
 
 def _font(base: QFont, px: int, bold: bool = False) -> QFont:
@@ -73,9 +74,20 @@ class WorldCard(Card):
             p.setPen(QColor("#fbbf24"))
             p.drawText(QRectF(text_x, rect.bottom() - 26, 200, 18), Qt.AlignLeft, f"★ {have} / {total}")
         else:
-            missing = w.unlock_stars - self.progress.total_stars
             p.setPen(QColor("#8c94ab"))
-            p.drawText(QRectF(text_x, rect.bottom() - 26, rect.width() - 84, 18), Qt.AlignLeft, f"Encore {missing} ★ pour débloquer")
+            p.drawText(QRectF(text_x, rect.bottom() - 26, rect.width() - 84, 18), Qt.AlignLeft, self.progress.world_lock_reason(w.number))
+
+
+def _crown(painter: QPainter, rect: QRectF, color: QColor) -> None:
+    """Petite couronne : l'icône des boss."""
+    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    pts = [(0.12, 0.78), (0.06, 0.28), (0.3, 0.52), (0.5, 0.18), (0.7, 0.52), (0.94, 0.28), (0.88, 0.78)]
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPolygonF
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(color)
+    painter.drawPolygon(QPolygonF([QPointF(x + w * a, y + h * b) for a, b in pts]))
+    painter.drawRoundedRect(QRectF(x + w * 0.12, y + h * 0.8, w * 0.76, h * 0.12), 2, 2)
 
 
 class LevelCard(Card):
@@ -94,32 +106,40 @@ class LevelCard(Card):
         lv = self.level
         unlocked = self.progress.level_unlocked(lv.id)
         stars = self.progress.stars(lv.id)
-        color = QColor(WORLDS[lv.world - 1].color)
+        boss = bool(lv.boss)
+        kc = QColor(FINAL_COLOR if lv.final else BOSS_COLOR if boss else KIND_COLOR[lv.kind])
         rect = QRectF(self.rect()).adjusted(1, 1 - 4 * self.hover, -1, -1 - 4 * self.hover)
-        p.setPen(QPen(color if stars == 3 else QColor("#3a3f78") if self.hover > 0.5 and unlocked else QColor("#2b3148"), 1.5))
-        p.setBrush(QColor("#171b2e") if unlocked else QColor("#10131f"))
+        if boss:
+            glow = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            glow.setColorAt(0, QColor(kc.red(), kc.green(), kc.blue(), 70 if unlocked else 22))
+            glow.setColorAt(1, QColor("#10131f"))
+            p.setBrush(glow)
+        else:
+            p.setBrush(QColor("#171b2e") if unlocked else QColor("#10131f"))
+        border = kc if (boss and unlocked) else QColor("#3a3f78") if self.hover > 0.5 and unlocked else QColor("#2b3148")
+        p.setPen(QPen(border, 2 if boss else 1.5))
         p.drawRoundedRect(rect, 14, 14)
-        # bandeau de couleur du type
-        kc = QColor(KIND_COLOR[lv.kind])
+        badge = QRectF(rect.left() + 14, rect.top() + 14, 34, 34)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(kc.red(), kc.green(), kc.blue(), 200 if unlocked else 50))
-        p.drawRoundedRect(QRectF(rect.left() + 14, rect.top() + 14, 34, 34), 10, 10)
-        p.setPen(QColor("#0b0e17"))
-        p.setFont(_font(self.font(), 17, True))
-        p.drawText(QRectF(rect.left() + 14, rect.top() + 14, 34, 34), Qt.AlignCenter, str(lv.index) if unlocked else "🔒")
+        p.setBrush(QColor(kc.red(), kc.green(), kc.blue(), 210 if unlocked else 50))
+        p.drawRoundedRect(badge, 10, 10)
+        if not unlocked:
+            p.setPen(QColor("#0b0e17"))
+            p.setFont(_font(self.font(), 15, True))
+            p.drawText(badge, Qt.AlignCenter, "🔒")
+        elif boss:
+            _crown(p, badge.adjusted(6, 7, -6, -7), QColor("#0b0e17"))
+        else:
+            p.setPen(QColor("#0b0e17"))
+            p.setFont(_font(self.font(), 17, True))
+            p.drawText(badge, Qt.AlignCenter, str(lv.index))
         p.setPen(kc if unlocked else QColor("#4b5270"))
         p.setFont(_font(self.font(), 10, True))
-        p.drawText(QRectF(rect.left() + 58, rect.top() + 16, rect.width() - 70, 14), Qt.AlignLeft, KIND_LABEL[lv.kind])
+        p.drawText(QRectF(rect.left() + 58, rect.top() + 16, rect.width() - 70, 14), Qt.AlignLeft, lv.tag)
         p.setPen(QColor("#e8ebf4") if unlocked else QColor("#6b7390"))
-        p.setFont(_font(self.font(), 14, True))
-        p.drawText(QRectF(rect.left() + 58, rect.top() + 30, rect.width() - 70, 20), Qt.AlignLeft | Qt.AlignVCenter, lv.title)
-        # étoiles
+        p.setFont(_font(self.font(), 13 if boss else 14, True))
+        p.drawText(QRectF(rect.left() + 58, rect.top() + 30, rect.width() - 66, 40), Qt.AlignLeft | Qt.TextWordWrap, lv.title)
         draw_stars(p, QRectF(rect.left() + 12, rect.bottom() - 40, 96, 28), stars)
-        done = len(self.progress.record(lv.id).secondary)
-        if lv.secondary and unlocked:
-            p.setPen(QColor("#8c94ab") if not done else QColor("#34d399"))
-            p.setFont(_font(self.font(), 11, True))
-            p.drawText(QRectF(rect.right() - 82, rect.bottom() - 36, 70, 20), Qt.AlignRight | Qt.AlignVCenter, f"{'✓' if done else '○'} bonus")
 
 
 class HubScreen(QWidget):
@@ -140,7 +160,7 @@ class HubScreen(QWidget):
         kicker.setObjectName("kicker")
         title = QLabel("Les routes de Volt")
         title.setObjectName("advTitle")
-        sub = QLabel("Guidez le robot-livreur à travers quatre mondes. Chaque défi vous apprend ce que garantit — ou non — un algorithme.")
+        sub = QLabel("Guidez Volt à travers quatre mondes. Chaque monde se termine par un boss qui réévalue ce que vous avez appris ; les étoiles mesurent votre compréhension.")
         sub.setObjectName("body")
         sub.setWordWrap(True)
         titles.addWidget(kicker)
@@ -187,10 +207,12 @@ class HubScreen(QWidget):
     def _build_profile(self) -> QFrame:
         box = QFrame()
         box.setObjectName("panel")
-        box.setFixedWidth(250)
+        box.setFixedWidth(290)
         lay = QVBoxLayout(box)
         lay.setContentsMargins(16, 12, 16, 12)
         lay.setSpacing(6)
+        self.lbl_rank = QLabel()
+        self.lbl_rank.setObjectName("kicker")
         self.lbl_level = QLabel()
         self.lbl_level.setObjectName("advH3")
         self.lbl_stars = QLabel()
@@ -199,6 +221,7 @@ class HubScreen(QWidget):
         self.xp_bar.setTextVisible(False)
         self.lbl_xp = QLabel()
         self.lbl_xp.setObjectName("muted")
+        lay.addWidget(self.lbl_rank)
         lay.addWidget(self.lbl_level)
         lay.addWidget(self.xp_bar)
         lay.addWidget(self.lbl_xp)
@@ -208,12 +231,17 @@ class HubScreen(QWidget):
     # ----------------------------------------------------------------- vues
     def refresh(self) -> None:
         pr = self.progress
-        lvl = pr.level
-        lo, hi = xp_bounds(lvl)
-        self.lbl_level.setText(f"Niveau {lvl} · Livreur")
-        self.xp_bar.setRange(0, hi - lo)
-        self.xp_bar.setValue(pr.xp - lo)
-        self.lbl_xp.setText(f"{pr.xp} XP · prochain niveau à {hi}")
+        lo, hi = rank_bounds(pr.xp)
+        self.lbl_level.setText(f"{pr.rank}")
+        self.lbl_rank.setText(f"RANG {rank_index(pr.xp) + 1} / {len(RANKS)}")
+        if hi is None:
+            self.xp_bar.setRange(0, 1)
+            self.xp_bar.setValue(1)
+            self.lbl_xp.setText(f"{pr.xp:,} XP · rang maximal".replace(",", " "))
+        else:
+            self.xp_bar.setRange(0, hi - lo)
+            self.xp_bar.setValue(pr.xp - lo)
+            self.lbl_xp.setText(f"{pr.xp:,} / {hi:,} XP pour « {RANKS[rank_index(pr.xp) + 1][1]} »".replace(",", " "))
         total = 3 * sum(len(levels_of(w.number)) for w in WORLDS)
         self.lbl_stars.setText(f"★ {pr.total_stars} / {total} étoiles")
         for card in self.world_cards:

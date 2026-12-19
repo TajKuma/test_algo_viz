@@ -44,29 +44,37 @@ SAMPLE_RATE = 22050
 # timbre -> (partiels (rapport de fréquence, amplitude), durée en s, extinction, gain, attaque en s)
 # Les partiels très proches (1,0 et 1,004) créent un léger « chorus » synthétique.
 TIMBRES: Dict[str, Tuple[Tuple[Tuple[float, float], ...], float, float, float, float]] = {
-    "soft": (((1.0, 1.0), (1.004, 0.7), (2.0, 0.12)), 0.34, 9.0, 0.60, 0.006),  # mélodie douce
-    "pluck": (((1.0, 1.0), (1.003, 0.5), (2.0, 0.42), (3.0, 0.18)), 0.22, 16.0, 0.62, 0.003),  # échange
-    "bell": (((1.0, 1.0), (2.01, 0.35), (3.98, 0.15), (5.99, 0.06)), 0.70, 5.5, 0.62, 0.003),  # réussite
-    "pad": (((1.0, 1.0), (1.005, 0.8), (0.5, 0.4)), 1.10, 2.2, 0.55, 0.08),  # basse tenue
-    "thud": (((1.0, 1.0), (0.5, 0.6), (2.0, 0.1)), 0.18, 20.0, 0.80, 0.003),  # boue, erreur
+    "soft": (((1.0, 1.0), (1.004, 0.7), (2.0, 0.06)), 0.40, 8.0, 0.50, 0.018),  # mélodie douce
+    "pluck": (((1.0, 1.0), (1.003, 0.5), (2.0, 0.18)), 0.28, 13.0, 0.50, 0.010),  # échange
+    "bell": (((1.0, 1.0), (2.01, 0.16), (3.98, 0.05)), 0.85, 4.5, 0.50, 0.010),  # réussite
+    "pad": (((1.0, 1.0), (1.005, 0.8), (0.5, 0.4)), 1.20, 2.0, 0.45, 0.12),  # basse tenue
+    "thud": (((1.0, 1.0), (0.5, 0.6)), 0.24, 16.0, 0.50, 0.012),  # boue, erreur
 }
 
 # Petites mélodies : (délai en ms, timbre, degré de la gamme, intensité)
 # Gamme de la mineur : degré 0 = la3, 7 = la4, 14 = la5.
 JINGLES: Dict[str, List[Tuple[int, str, int, float]]] = {
-    # Résolution : arpège ascendant de la mineur qui retombe sur la tonique.
-    "win": [(0, "bell", 2, 0.7), (110, "bell", 4, 0.7), (220, "bell", 7, 0.8), (340, "bell", 9, 0.8),
-            (470, "bell", 11, 0.85), (640, "bell", 14, 1.0), (640, "pad", 0, 0.6)],
-    "fail": [(0, "pluck", 11, 0.6), (170, "pluck", 9, 0.55), (340, "pluck", 7, 0.5), (520, "thud", 0, 0.7)],
-    "check": [(0, "bell", 7, 0.7), (110, "bell", 11, 0.8)],  # étape intermédiaire atteinte
-    "unlock": [(0, "bell", 4, 0.6), (90, "bell", 7, 0.7), (180, "bell", 11, 0.8)],
-    "star": [(0, "bell", 11, 0.8), (0, "bell", 14, 0.5)],
-    "click": [(0, "soft", 9, 0.4)],
-    "error": [(0, "thud", 0, 0.8), (90, "thud", 0, 0.6)],
-    # Fanfare de fin de niveau : accord de la mineur étalé puis posé.
-    "victory": [(0, "bell", 7, 0.8), (120, "bell", 9, 0.8), (240, "bell", 11, 0.85), (360, "bell", 14, 0.95),
-                (520, "bell", 7, 0.7), (520, "bell", 11, 0.7), (520, "bell", 14, 0.8), (520, "pad", 0, 0.6)],
+    # Un jingle distinct par résultat : plus il y a d'étoiles, plus la phrase est longue et lumineuse.
+    "win3": [(0, "bell", 4, 0.55), (130, "bell", 7, 0.6), (260, "bell", 9, 0.65), (390, "bell", 11, 0.7),
+             (390, "pad", 0, 0.45), (600, "bell", 7, 0.45), (600, "bell", 9, 0.45), (600, "bell", 11, 0.55)],
+    "win2": [(0, "bell", 4, 0.5), (150, "bell", 7, 0.55), (300, "bell", 9, 0.6), (300, "pad", 0, 0.4)],
+    "win1": [(0, "bell", 4, 0.5), (200, "bell", 7, 0.5)],
+    # Échec : trois notes qui descendent doucement, puis une basse tenue.
+    "fail": [(0, "soft", 9, 0.45), (200, "soft", 7, 0.42), (400, "soft", 4, 0.4), (400, "pad", 0, 0.45)],
+    "check": [(0, "bell", 7, 0.5), (120, "bell", 9, 0.55)],  # étape intermédiaire atteinte
+    "unlock": [(0, "bell", 4, 0.45), (100, "bell", 7, 0.5), (200, "bell", 9, 0.55)],
+    "star": [(0, "bell", 9, 0.55)],
+    "click": [(0, "soft", 7, 0.3)],
+    "error": [(0, "thud", 0, 0.5)],
 }
+
+WIN_JINGLES = {3: "win3", 2: "win2", 1: "win1", 0: "fail"}
+
+
+def result_jingle(stars: int) -> str:
+    """Jingle d'un résultat : 3, 2 et 1 étoiles ont chacun le leur, 0 étoile (échec) aussi."""
+    return WIN_JINGLES[max(0, min(3, stars))]
+
 
 NOTE_COUNT = music.NOTE_COUNT
 
@@ -135,7 +143,7 @@ class SoundEngine(QObject):
         super().__init__(parent)
         self.available = audio_available()
         self.muted = False
-        self.volume = 0.5
+        self.volume = 0.35
         self.min_interval = 0.02  # pour play() : au plus ~50 notes par seconde
         self.composer = Composer()
         self._pacer = Pacer()
@@ -162,6 +170,11 @@ class SoundEngine(QObject):
 
     def set_volume(self, volume: float) -> None:
         self.volume = max(0.0, min(1.0, volume))
+
+    def start_piece(self, seed: int, key: int = 0) -> None:
+        """Nouvelle partition : même tonalité et même graine -> même petite musique (une par niveau)."""
+        self.composer.reseed(seed, key)
+        self._pacer.reset()
 
     def set_key(self, semitones: int) -> None:
         """Transpose toute la musique (utilisé pour donner une couleur à chaque monde)."""

@@ -7,7 +7,6 @@ est mis de côté (``.bak``) et ne fait jamais planter le jeu.
 from __future__ import annotations
 
 import json
-import math
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -15,9 +14,26 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from algovis.game.levels import WORLDS, all_levels, get_level, levels_of
-from algovis.game.rules import FIRST_CLEAR_XP, SECONDARY_XP, STAR_XP
 
-SAVE_VERSION = 1
+SAVE_VERSION = 2  # v2 : nouveau barème d'étoiles et nouvelle campagne (les anciennes sauvegardes sont mises de côté)
+
+# Expérience : lisible et plafonnée. Tout vient de ce que vous accomplissez dans la campagne.
+STAR_XP = 100  # par étoile nouvellement obtenue (60 étoiles possibles)
+FIRST_CLEAR_XP = 50  # première réussite d'un niveau
+BOSS_XP = 200  # première victoire contre un boss
+
+# (XP requise, titre) : 8 rangs. Le dernier se mérite en finissant presque toute la campagne en 3 étoiles (max : 7 800 XP).
+RANKS = (
+    (0, "Stagiaire livreur"),
+    (300, "Apprenti"),
+    (900, "Livreur"),
+    (1800, "Éclaireur"),
+    (3000, "Navigateur"),
+    (4500, "Stratège"),
+    (6200, "Maître des algorithmes"),
+    (7700, "Légende d'AlgoVis"),
+)
+MAX_XP = 60 * STAR_XP + 20 * FIRST_CLEAR_XP + 4 * BOSS_XP
 
 
 def default_save_path() -> Path:
@@ -26,21 +42,30 @@ def default_save_path() -> Path:
     return folder / "progress.json"
 
 
-def player_level(xp: int) -> int:
-    """Niveau du joueur : 1 jusqu'à 50 XP, puis une croissance en racine carrée."""
-    return int(math.sqrt(max(xp, 0) / 50)) + 1
+def rank_index(xp: int) -> int:
+    """Indice du rang (0..7) pour ``xp`` points d'expérience."""
+    index = 0
+    for i, (needed, _name) in enumerate(RANKS):
+        if xp >= needed:
+            index = i
+    return index
 
 
-def xp_bounds(level: int) -> tuple[int, int]:
-    """XP de début et de fin du niveau ``level`` (pour la barre de progression)."""
-    return 50 * (level - 1) ** 2, 50 * level**2
+def rank_name(xp: int) -> str:
+    return RANKS[rank_index(xp)][1]
+
+
+def rank_bounds(xp: int) -> tuple[int, Optional[int]]:
+    """(XP du rang actuel, XP du rang suivant ou None au rang maximal)."""
+    i = rank_index(xp)
+    nxt = RANKS[i + 1][0] if i + 1 < len(RANKS) else None
+    return RANKS[i][0], nxt
 
 
 @dataclass
 class LevelRecord:
     stars: int = 0
     best_score: int = 0
-    secondary: List[str] = field(default_factory=list)
     attempts: int = 0
 
 
@@ -50,9 +75,20 @@ class Gain:
 
     xp: int
     new_stars: int
-    new_secondary: List[str]
     first_clear: bool
-    level_up: bool
+    boss_bonus: bool
+    rank_up: bool
+    rank: str
+
+    def breakdown(self) -> str:
+        parts = []
+        if self.new_stars:
+            parts.append(f"{self.new_stars} nouvelle{'s' if self.new_stars > 1 else ''} étoile{'s' if self.new_stars > 1 else ''} × {STAR_XP}")
+        if self.first_clear:
+            parts.append(f"première réussite +{FIRST_CLEAR_XP}")
+        if self.boss_bonus:
+            parts.append(f"boss vaincu +{BOSS_XP}")
+        return " · ".join(parts)
 
 
 class Progress:
@@ -74,7 +110,6 @@ class Progress:
                 self.records[level_id] = LevelRecord(
                     stars=max(0, min(3, int(raw.get("stars", 0)))),
                     best_score=max(0, int(raw.get("best_score", 0))),
-                    secondary=[str(x) for x in raw.get("secondary", [])],
                     attempts=max(0, int(raw.get("attempts", 0))),
                 )
         except FileNotFoundError:
@@ -95,7 +130,7 @@ class Progress:
             "version": SAVE_VERSION,
             "xp": self.xp,
             "levels": {
-                lid: {"stars": r.stars, "best_score": r.best_score, "secondary": r.secondary, "attempts": r.attempts}
+                lid: {"stars": r.stars, "best_score": r.best_score, "attempts": r.attempts}
                 for lid, r in self.records.items()
             },
         }
@@ -128,11 +163,26 @@ class Progress:
         return sum(r.stars for r in self.records.values())
 
     @property
-    def level(self) -> int:
-        return player_level(self.xp)
+    def rank(self) -> str:
+        return rank_name(self.xp)
+
+    def boss_beaten(self, world: int) -> bool:
+        boss = next(lv for lv in levels_of(world) if lv.boss)
+        return self.stars(boss.id) >= 1
 
     def world_unlocked(self, world: int) -> bool:
-        return self.total_stars >= WORLDS[world - 1].unlock_stars
+        """Un monde s'ouvre en battant le boss du précédent ET en ayant assez d'étoiles."""
+        if world == 1:
+            return True
+        return self.boss_beaten(world - 1) and self.total_stars >= WORLDS[world - 1].unlock_stars
+
+    def world_lock_reason(self, world: int) -> str:
+        if self.world_unlocked(world):
+            return ""
+        if not self.boss_beaten(world - 1):
+            boss = next(lv for lv in levels_of(world - 1) if lv.boss)
+            return f"Battez {boss.boss}"
+        return f"Encore {WORLDS[world - 1].unlock_stars - self.total_stars} ★ requises"
 
     def level_unlocked(self, level_id: str) -> bool:
         lv = get_level(level_id)
@@ -150,17 +200,17 @@ class Progress:
         return ids[i + 1] if i + 1 < len(ids) else None
 
     # ------------------------------------------------------------- écriture
-    def register(self, level_id: str, stars: int, score: int, secondary_met: List[str]) -> Gain:
+    def register(self, level_id: str, stars: int, score: int) -> Gain:
+        lv = get_level(level_id)
         rec = self.records.setdefault(level_id, LevelRecord())
         rec.attempts += 1
-        before_level = self.level
+        before = rank_index(self.xp)
         first = rec.stars == 0 and stars > 0
         new_stars = max(0, stars - rec.stars)
-        new_secondary = [s for s in secondary_met if s not in rec.secondary]
-        gained = STAR_XP * new_stars + SECONDARY_XP * len(new_secondary) + (FIRST_CLEAR_XP if first else 0)
+        boss = first and bool(lv.boss)
+        gained = STAR_XP * new_stars + (FIRST_CLEAR_XP if first else 0) + (BOSS_XP if boss else 0)
         rec.stars = max(rec.stars, stars)
         rec.best_score = max(rec.best_score, score)
-        rec.secondary += new_secondary
         self.xp += gained
         self.save()
-        return Gain(gained, new_stars, new_secondary, first, self.level > before_level)
+        return Gain(gained, new_stars, first, boss, rank_index(self.xp) > before, rank_name(self.xp))

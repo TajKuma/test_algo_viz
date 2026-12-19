@@ -21,15 +21,22 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 SCALE = (0, 2, 3, 5, 7, 8, 10)  # la mineur naturel (demi-tons depuis la tonique)
 ROOT_FREQ = 220.0  # la3
-NOTE_COUNT = 15  # deux octaves et une note : de la3 (220 Hz) à la5 (880 Hz)
+NOTE_COUNT = 12  # de la3 (220 Hz) à mi5 (659 Hz) : médium doux, jamais strident
 
-# Accords sous forme de degrés de la gamme : Am, F, C, G
-PROGRESSION = ((0, 2, 4), (5, 0, 2), (2, 4, 6), (6, 1, 3))
-BASS_ROOTS = (0, 5, 2, 6)  # fondamentale de chaque accord (degré)
+# Grilles d'accords (degrés de la gamme). La graine d'un niveau en choisit une : chaque niveau a ainsi
+# sa propre harmonie, tout en restant dans la même tonalité.
+PROGRESSIONS = (
+    ((0, 2, 4), (5, 0, 2), (2, 4, 6), (6, 1, 3)),  # Am  F   C   G
+    ((0, 2, 4), (6, 1, 3), (5, 0, 2), (4, 6, 1)),  # Am  G   F   Em
+    ((0, 2, 4), (3, 5, 0), (6, 1, 3), (2, 4, 6)),  # Am  Dm  G   C
+    ((0, 2, 4), (2, 4, 6), (3, 5, 0), (4, 6, 1)),  # Am  C   Dm  Em
+)
+PROGRESSION = PROGRESSIONS[0]
+BASS_ROOTS = tuple(chord[0] for chord in PROGRESSION)  # fondamentale de chaque accord (degré)
 
 BPM = 100
 STEPS_PER_BEAT = 4  # une double-croche
@@ -37,7 +44,8 @@ STEP_SECONDS = 60.0 / BPM / STEPS_PER_BEAT  # 0,15 s : ~6,7 notes/s au maximum
 STEPS_PER_BAR = 16
 STEP_RATE = 1.0 / STEP_SECONDS
 
-MAX_LEAP = 2  # intervalle maximal (en degrés) entre deux notes consécutives
+MAX_LEAP = 1  # la mélodie avance par degrés conjoints : elle monte ou descend sans sauter
+SMOOTHING = 0.28  # la hauteur visée est lissée : pas de va-et-vient brutal quand les valeurs sautent
 
 # Types d'action -> timbre de la mélodie
 KIND_TIMBRE = {
@@ -82,12 +90,27 @@ class Composer:
 
     def __init__(self, seed: int = 7, key: int = 0) -> None:
         self.key = key
+        self.seed = seed
+        self._set_piece(seed)
+        self.reset()
+
+    def _set_piece(self, seed: int) -> None:
         self._rng = random.Random(seed)
+        self.progression = PROGRESSIONS[seed % len(PROGRESSIONS)]
+        self.ornament = 0.25 + 0.1 * (seed // len(PROGRESSIONS) % 4)  # fréquence des petites notes de passage
+
+    def reseed(self, seed: int, key: Optional[int] = None) -> None:
+        """Change de « partition » : chaque niveau a ainsi sa propre petite musique, toujours la même."""
+        self.seed = seed
+        if key is not None:
+            self.key = key
+        self._set_piece(seed)
         self.reset()
 
     def reset(self) -> None:
         self.step = 0
-        self.position = 7  # le mélodie démarre sur la4
+        self.position = 5  # la mélodie démarre sur fa4
+        self._smooth = 0.45
         self._sum = 0.0
         self._weight = 0
         self._kinds: dict[str, int] = {}
@@ -108,11 +131,11 @@ class Composer:
 
     @property
     def bar(self) -> int:
-        return (self.step // STEPS_PER_BAR) % len(PROGRESSION)
+        return (self.step // STEPS_PER_BAR) % len(self.progression)
 
     @property
     def chord(self) -> tuple[int, int, int]:
-        return PROGRESSION[self.bar]
+        return self.progression[self.bar]
 
     @property
     def idle(self) -> bool:
@@ -134,24 +157,25 @@ class Composer:
         self._idle_steps = 0
 
         count = self._weight
-        mean_pitch = self._sum / count
+        self._smooth += SMOOTHING * (self._sum / count - self._smooth)
+        mean_pitch = self._smooth
         kind = max(self._kinds, key=self._kinds.get)
         kinds = set(self._kinds)
         self._sum, self._weight, self._kinds = 0.0, 0, {}
 
         # Intensité : 1 opération -> doux ; des centaines -> plein, mais jamais agressif.
         intensity = min(1.0, count / 40.0) ** 0.5
-        velocity = 0.42 + 0.33 * intensity + (0.12 if beat else 0.0)
+        velocity = 0.26 + 0.2 * intensity + (0.08 if beat else 0.0)
 
         if "mud" in kinds:  # coup sourd, hors mélodie
-            notes.append(Note("thud", scale_semitone(0, self.key) - 12, 0.7))
+            notes.append(Note("thud", scale_semitone(0, self.key) - 12, 0.5))
             if kind == "mud":
                 self.step += 1
                 return notes
 
         if downbeat:  # basse tenue à chaque mesure, tant que l'algorithme travaille
-            root = BASS_ROOTS[self.bar]
-            notes.append(Note("pad", scale_semitone(root, self.key) - 24, 0.5))
+            root = self.progression[self.bar][0]
+            notes.append(Note("pad", scale_semitone(root, self.key) - 24, 0.4))
 
         self.position = self._next_position(mean_pitch, beat, kind == "path")
         timbre = KIND_TIMBRE.get(kind, "soft")
@@ -159,7 +183,7 @@ class Composer:
 
         # Forte activité : une seconde voix, une tierce plus haut dans l'accord, sur les temps.
         if count >= 8 and beat and self.position + 2 < NOTE_COUNT:
-            notes.append(Note("soft", scale_semitone(self.position + 2, self.key), 0.28 + 0.2 * intensity))
+            notes.append(Note("soft", scale_semitone(self.position + 2, self.key), 0.18 + 0.12 * intensity))
 
         self.step += 1
         return notes
@@ -169,7 +193,7 @@ class Composer:
         target = pitch_to_index(mean_pitch)
         delta = target - self.position
         move = max(-MAX_LEAP, min(MAX_LEAP, delta))
-        if move == 0 and self._rng.random() < 0.4:  # petite ornementation : évite la note répétée
+        if move == 0 and self._rng.random() < self.ornament:  # petite ornementation : évite la note répétée
             move = self._rng.choice((-1, 1))
         if rising and move < 1:
             move = 1

@@ -13,8 +13,6 @@ from algovis.sound import SoundEngine
 from algovis.ui.adventure.hub import HubScreen
 from algovis.ui.adventure.play import PlayScreen
 
-WORLD_KEYS = {1: 0, 2: 3, 3: 5, 4: -2}  # une tonalité par monde (demi-tons)
-
 
 class AdventureView(QStackedWidget):
     def __init__(self, progress: Optional[Progress] = None, sound: Optional[SoundEngine] = None) -> None:
@@ -39,7 +37,6 @@ class AdventureView(QStackedWidget):
             return
         lv = get_level(level_id)
         if self.sound:
-            self.sound.set_key(WORLD_KEYS.get(lv.world, 0))
             self.sound.jingle("click")
         self.hub.world = lv.world
         self.play.load(level_id)
@@ -48,7 +45,7 @@ class AdventureView(QStackedWidget):
     def show_map(self) -> None:
         self.play.stop()
         if self.sound:
-            self.sound.set_key(0)
+            self.sound.start_piece(7, 0)
         self.hub.refresh()
         self.setCurrentWidget(self.scroll)
 
@@ -56,4 +53,4 @@ class AdventureView(QStackedWidget):
         """Appelé quand on repasse au laboratoire : tout s'arrête, la tonalité revient à la normale."""
         self.play.stop()
         if self.sound:
-            self.sound.set_key(0)
+            self.sound.start_piece(7, 0)

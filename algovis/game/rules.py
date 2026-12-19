@@ -19,12 +19,11 @@ from algovis.algorithms.pathfinding import (
     Event,
     path_cost,
 )
-from algovis.game.model import Level
+from algovis.game.model import (
+    COMPARED, COST_PAR, EXPLORED_MAX, GUARANTEED, NO_HAZARD, OPTIMAL, PRETEST_OK, PRETEST_PERFECT, Criterion, Level,
+)
 
-STAR_XP = 40  # expérience par étoile nouvellement obtenue
-SECONDARY_XP = 30
-FIRST_CLEAR_XP = 20
-SECONDARY_SCORE = 100
+SECONDARY_SCORE = 100  # points par critère rempli
 
 
 # --------------------------------------------------------------------------- #
@@ -234,53 +233,77 @@ def par_cost(optimal: int) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# Notation
+# Notation par paliers
 # --------------------------------------------------------------------------- #
+# Algorithmes qui GARANTISSENT le coût minimal, selon le terrain (et pas par chance).
+GUARANTEES_UNIFORM = {"BFS (largeur)", "Dijkstra", "A*"}
+GUARANTEES_WEIGHTED = {"Dijkstra", "A*"}
+
+
+@dataclass
+class Context:
+    """Ce que le joueur a fait en plus de la tentative elle-même."""
+
+    tried: frozenset = frozenset()  # algorithmes lancés pendant la visite du niveau
+    pretest_mistakes: Optional[int] = None  # None : pas de questions préalables
+
+
 @dataclass
 class Result:
     stars: int
     score: int
     optimal: int
     par: int
-    secondary_met: Dict[str, bool]
+    criteria: List[Tuple[Criterion, bool]]
     ok: bool
 
-
-def secondary_met(level: Level, attempt: Attempt) -> Dict[str, bool]:
-    met: Dict[str, bool] = {}
-    for obj in level.secondary:
-        if not attempt.ok:
-            met[obj.id] = False
-        elif obj.kind == "max_explored":
-            met[obj.id] = attempt.explored <= obj.value
-        elif obj.kind == "no_hazard":
-            met[obj.id] = attempt.hazards == 0
-        elif obj.kind == "energy_left":
-            met[obj.id] = attempt.energy_left is not None and attempt.energy_left >= obj.value
-        elif obj.kind == "algo":
-            met[obj.id] = attempt.algo == obj.value
-        elif obj.kind == "max_steps":
-            met[obj.id] = attempt.steps <= obj.value
-        else:  # pragma: no cover - garde-fou pour un futur type d'objectif
-            met[obj.id] = False
-    return met
+    def met(self, tier: int) -> List[Tuple[Criterion, bool]]:
+        return [(c, m) for c, m in self.criteria if c.tier == tier]
 
 
-def score_attempt(level: Level, attempt: Attempt) -> Result:
-    """Les étoiles récompensent la qualité de la solution (coût), jamais la vitesse de calcul."""
+def check(level: Level, attempt: Attempt, criterion: Criterion, ctx: Context) -> bool:
+    kind, optimal = criterion.kind, optimal_cost(level)
+    if not attempt.ok:
+        return False
+    if kind == COST_PAR:
+        return attempt.cost <= par_cost(optimal)
+    if kind == OPTIMAL:
+        return attempt.cost == optimal
+    if kind == EXPLORED_MAX:
+        return attempt.explored <= criterion.value
+    if kind == NO_HAZARD:
+        return attempt.hazards == 0
+    if kind == GUARANTEED:
+        safe = GUARANTEES_WEIGHTED if level.map.has_variable_costs else GUARANTEES_UNIFORM
+        return attempt.algo in safe
+    if kind == COMPARED:
+        return len(ctx.tried | {attempt.algo}) >= 2
+    if kind == PRETEST_OK:
+        return ctx.pretest_mistakes is not None and ctx.pretest_mistakes <= len(level.pretest)
+    if kind == PRETEST_PERFECT:
+        return ctx.pretest_mistakes == 0
+    raise ValueError(f"critère inconnu : {kind}")  # pragma: no cover
+
+
+def score_attempt(level: Level, attempt: Attempt, ctx: Optional[Context] = None) -> Result:
+    """0 : échec · 1 : arrivé, sans maîtrise · 2 : bonne base · 3 : la leçon est comprise.
+
+    Les paliers sont cumulatifs et mesurent la compréhension (choix de l'algorithme, qualité du
+    chemin, efficacité, réponses aux questions), jamais la vitesse de calcul de l'ordinateur.
+    """
+    ctx = ctx or Context()
     optimal = optimal_cost(level)
     assert optimal is not None, f"niveau {level.id} insoluble"
-    par = par_cost(optimal)
-    met = secondary_met(level, attempt)
+    results = [(c, check(level, attempt, c, ctx)) for c in level.rubric]
     if not attempt.ok:
-        return Result(0, 0, optimal, par, met, False)
+        return Result(0, 0, optimal, par_cost(optimal), results, False)
     stars = 1
-    if attempt.cost <= par:
+    if all(m for c, m in results if c.tier == 2):
         stars = 2
-    if attempt.cost == optimal:
-        stars = 3
-    score = round(1000 * optimal / max(attempt.cost, 1)) + SECONDARY_SCORE * sum(met.values())
-    return Result(stars, score, optimal, par, met, True)
+        if all(m for c, m in results if c.tier == 3):
+            stars = 3
+    score = round(1000 * optimal / max(attempt.cost, 1)) + SECONDARY_SCORE * sum(m for _, m in results)
+    return Result(stars, score, optimal, par_cost(optimal), results, True)
 
 
 # --------------------------------------------------------------------------- #

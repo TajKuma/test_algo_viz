@@ -62,3 +62,22 @@ class Pacer:
         count = int(self._acc)
         self._acc -= count
         return count
+
+
+# --------------------------------------------------------------------------- #
+# Mode Aventure : durées imposées, pour que chaque niveau ait sa « petite musique »
+# --------------------------------------------------------------------------- #
+SEARCH_MIN, SEARCH_MAX = 2.0, 3.5  # secondes de recherche
+RUN_MIN, RUN_MAX = 4.0, 6.5  # secondes de trajet du coureur (total jamais au-delà de 10 s)
+EVENTS_PER_SECOND = 300.0
+COST_SECONDS = 0.1  # secondes de trajet par unité de coût, avant bornage
+
+
+def search_duration(events: int) -> float:
+    """Durée de la phase de recherche : proportionnelle au travail, bornée pour rester agréable."""
+    return max(SEARCH_MIN, min(SEARCH_MAX, events / EVENTS_PER_SECOND))
+
+
+def run_duration(cost: int) -> float:
+    """Durée du trajet : dépend de la longueur (coût) du chemin, entre 4 et 6,5 s."""
+    return max(RUN_MIN, min(RUN_MAX, cost * COST_SECONDS))
