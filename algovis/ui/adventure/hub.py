@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from typing import Dict, List
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
+from algovis.ui.adventure.volt import draw_volt
+
+from algovis.game.daily import daily_level, today
 from algovis.game.levels import WORLDS, levels_of
 from algovis.game.model import CHOOSE, MISSION, PREDICT
-from algovis.game.progress import MAX_XP, RANKS, Progress, rank_bounds, rank_index
+from algovis.game.progress import COINS_DAILY, COINS_DAILY_STAR, Progress, next_title, title_index, TITLES
 from algovis.ui.adventure.parts import Card, draw_stars, rounded
 from algovis.ui.widgets import make_button
 
@@ -142,9 +145,23 @@ class LevelCard(Card):
         draw_stars(p, QRectF(rect.left() + 12, rect.bottom() - 40, 96, 28), stars)
 
 
+class _VoltPortrait(QWidget):
+    """Volt avec son apparence actuelle, en tête du profil."""
+
+    def __init__(self, progress: Progress) -> None:
+        super().__init__()
+        self.progress = progress
+        self.setFixedSize(72, 72)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        draw_volt(p, QPointF(36, 36), 58, self.progress.skin, 1.0, "idle")
+
+
 class HubScreen(QWidget):
     levelChosen = Signal(str)
     worldChanged = Signal(int)
+    shopRequested = Signal()
 
     def __init__(self, progress: Progress) -> None:
         super().__init__()
@@ -169,6 +186,8 @@ class HubScreen(QWidget):
         head.addLayout(titles, 1)
         head.addWidget(self._build_profile())
         outer.addLayout(head)
+        self.today = today()
+        outer.addWidget(self._build_daily())
 
         self.world_cards: List[WorldCard] = []
         strip = QHBoxLayout()
@@ -207,47 +226,113 @@ class HubScreen(QWidget):
     def _build_profile(self) -> QFrame:
         box = QFrame()
         box.setObjectName("panel")
-        box.setFixedWidth(290)
+        box.setFixedWidth(340)
         lay = QVBoxLayout(box)
         lay.setContentsMargins(16, 12, 16, 12)
-        lay.setSpacing(6)
-        self.lbl_rank = QLabel()
+        lay.setSpacing(5)
+        top = QHBoxLayout()
+        self.volt = _VoltPortrait(self.progress)
+        who = QVBoxLayout()
+        who.setSpacing(2)
+        self.lbl_rank = QLabel("PROFIL")
         self.lbl_rank.setObjectName("kicker")
         self.lbl_level = QLabel()
         self.lbl_level.setObjectName("advH3")
+        self.lbl_coins = QLabel()
+        self.lbl_coins.setObjectName("stats")
+        self.lbl_coins.setTextFormat(Qt.RichText)
+        who.addWidget(self.lbl_rank)
+        who.addWidget(self.lbl_level)
+        who.addWidget(self.lbl_coins)
+        top.addWidget(self.volt)
+        top.addLayout(who, 1)
+        lay.addLayout(top)
+        self.lbl_parcels = QLabel()
+        self.lbl_parcels.setObjectName("stats")
+        self.lbl_parcels.setTextFormat(Qt.RichText)
+        self.title_bar = QProgressBar()
+        self.title_bar.setTextVisible(False)
+        self.lbl_goal = QLabel()
+        self.lbl_goal.setObjectName("muted")
+        self.lbl_goal.setWordWrap(True)
         self.lbl_stars = QLabel()
         self.lbl_stars.setObjectName("stats")
-        self.xp_bar = QProgressBar()
-        self.xp_bar.setTextVisible(False)
-        self.lbl_xp = QLabel()
-        self.lbl_xp.setObjectName("muted")
-        lay.addWidget(self.lbl_rank)
-        lay.addWidget(self.lbl_level)
-        lay.addWidget(self.xp_bar)
-        lay.addWidget(self.lbl_xp)
+        lay.addWidget(self.lbl_parcels)
+        lay.addWidget(self.title_bar)
+        lay.addWidget(self.lbl_goal)
         lay.addWidget(self.lbl_stars)
+        self.btn_shop = make_button("Boutique de Volt")
+        self.btn_shop.setObjectName("btnShop")
+        self.btn_shop.clicked.connect(self.shopRequested)
+        lay.addWidget(self.btn_shop)
+        return box
+
+    def _build_daily(self) -> QFrame:
+        box = QFrame()
+        box.setObjectName("dailyBox")
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(18, 12, 18, 12)
+        lay.setSpacing(14)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        self.lbl_daily_kicker = QLabel("COLIS DU JOUR")
+        self.lbl_daily_kicker.setObjectName("dailyKicker")
+        self.lbl_daily_title = QLabel()
+        self.lbl_daily_title.setObjectName("advH3")
+        self.lbl_daily_info = QLabel()
+        self.lbl_daily_info.setObjectName("body")
+        self.lbl_daily_info.setTextFormat(Qt.RichText)
+        self.lbl_daily_info.setWordWrap(True)
+        col.addWidget(self.lbl_daily_kicker)
+        col.addWidget(self.lbl_daily_title)
+        col.addWidget(self.lbl_daily_info)
+        self.btn_daily = make_button("Livrer le colis du jour")
+        self.btn_daily.setObjectName("btnDaily")
+        self.btn_daily.clicked.connect(lambda: self.levelChosen.emit(daily_level(self.today).id))
+        lay.addLayout(col, 1)
+        lay.addWidget(self.btn_daily)
         return box
 
     # ----------------------------------------------------------------- vues
     def refresh(self) -> None:
         pr = self.progress
-        lo, hi = rank_bounds(pr.xp)
-        self.lbl_level.setText(f"{pr.rank}")
-        self.lbl_rank.setText(f"RANG {rank_index(pr.xp) + 1} / {len(RANKS)}")
-        if hi is None:
-            self.xp_bar.setRange(0, 1)
-            self.xp_bar.setValue(1)
-            self.lbl_xp.setText(f"{pr.xp:,} XP · rang maximal".replace(",", " "))
+        self.lbl_level.setText(pr.title)
+        self.lbl_coins.setText(f"<span style='color:#fbbf24'>●</span> <b>{pr.coins}</b> pièces")
+        self.lbl_parcels.setText(
+            f"<b style='color:#34d399'>{pr.delivered}</b> colis livrés · "
+            f"<b style='color:#fb4d6d'>{pr.lost}</b> perdus")
+        nxt = next_title(pr.delivered)
+        if nxt is None:
+            self.title_bar.setRange(0, 1)
+            self.title_bar.setValue(1)
+            self.lbl_goal.setText("Titre maximal atteint.")
         else:
-            self.xp_bar.setRange(0, hi - lo)
-            self.xp_bar.setValue(pr.xp - lo)
-            self.lbl_xp.setText(f"{pr.xp:,} / {hi:,} XP pour « {RANKS[rank_index(pr.xp) + 1][1]} »".replace(",", " "))
+            lo = TITLES[title_index(pr.delivered)][0]
+            hi = pr.delivered + nxt[0]
+            self.title_bar.setRange(0, hi - lo)
+            self.title_bar.setValue(pr.delivered - lo)
+            self.lbl_goal.setText(f"Encore {nxt[0]} colis livré{'s' if nxt[0] > 1 else ''} pour devenir « {nxt[1]} ».")
         total = 3 * sum(len(levels_of(w.number)) for w in WORLDS)
         self.lbl_stars.setText(f"★ {pr.total_stars} / {total} étoiles")
+        self.volt.update()
+        self._refresh_daily()
         for card in self.world_cards:
             card.selected = card.world.number == self.world
             card.refresh()
         self._fill_levels()
+
+    def _refresh_daily(self) -> None:
+        lv = daily_level(self.today)
+        rec = self.progress.daily_record(self.today)
+        streak = self.progress.streak(self.today)
+        self.lbl_daily_title.setText(lv.title.removeprefix("Colis du jour : "))
+        info = [f"Nouveau terrain chaque jour. Prime de {COINS_DAILY} pièces à la première livraison, +{COINS_DAILY_STAR} par étoile."]
+        if rec.stars:
+            info = [f"Livré aujourd'hui : <span style='color:#fbbf24'>{'★' * rec.stars}{'☆' * (3 - rec.stars)}</span> — améliorez votre score pour gagner encore des pièces."]
+        if streak:
+            info.append(f"Série : <b>{streak}</b> jour{'s' if streak > 1 else ''} de suite.")
+        self.lbl_daily_info.setText("<br>".join(info))
+        self.btn_daily.setText("Rejouer le colis du jour" if rec.stars else "Livrer le colis du jour")
 
     def _fill_levels(self) -> None:
         while self.grid.count():

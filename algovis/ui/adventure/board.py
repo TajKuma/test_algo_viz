@@ -11,7 +11,9 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from algovis.algorithms.pathfinding import Cell
 from algovis.game.model import Level
+from algovis.game.shop import Skin
 from algovis.game.terrain import TERRAINS
+from algovis.ui.adventure.volt import DEFAULT_SKIN, draw_volt
 
 BG = QColor("#0b0e17")
 VISITED = QColor("#22d3ee")
@@ -36,6 +38,7 @@ class Board(QWidget):
         self.runner: Optional[Tuple[float, float]] = None
         self.runner_dir = 1.0  # sens de marche horizontal (le robot regarde de ce côté)
         self.runner_state = "run"  # run | arrived | stranded
+        self.skin: Skin = DEFAULT_SKIN
         self.order: List[Cell] = []  # étapes déjà choisies par le joueur
         self.overlays: List[Tuple[List[Cell], str, str]] = []  # (chemin, couleur, lettre)
         self.trail: List[Cell] = []
@@ -223,71 +226,5 @@ class Board(QWidget):
                 painter.drawText(QRectF(p.x() - size / 2, p.y() - size / 2, size, size), Qt.AlignCenter, letter)
 
     def _paint_runner(self, painter: QPainter, size: float) -> None:
-        """Volt, le robot-livreur : corps violet, visière sombre aux yeux cyan, antenne et colis orange."""
-        p = self.cell_center(self.runner)
-        u = size * 1.5  # le robot dépasse un peu de sa case pour rester lisible
-        d = 1.0 if self.runner_dir >= 0 else -1.0
-        moving = self.runner_state == "run"
-        bob = math.sin(self.pulse * 14) * 0.03 * u if moving else 0.0
-        cx, cy = p.x(), p.y() + bob
-
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 90))  # ombre portée
-        painter.drawEllipse(QPointF(p.x(), p.y() + 0.4 * u), 0.36 * u, 0.09 * u)
-
-        for dx in (-0.2, 0.2):  # roues
-            painter.setBrush(QColor("#1b2033"))
-            painter.drawEllipse(QPointF(cx + dx * u, p.y() + 0.33 * u), 0.12 * u, 0.12 * u)
-            painter.setBrush(QColor("#fbbf24"))
-            painter.drawEllipse(QPointF(cx + dx * u, p.y() + 0.33 * u), 0.045 * u, 0.045 * u)
-
-        # colis sur le dos (côté opposé au sens de la marche)
-        pack = QRectF(cx - d * 0.52 * u - 0.15 * u, cy - 0.12 * u, 0.3 * u, 0.32 * u)
-        painter.setBrush(QColor("#f59e0b"))
-        painter.drawRoundedRect(pack, 0.04 * u, 0.04 * u)
-        painter.setBrush(QColor("#b45309"))
-        painter.drawRect(QRectF(pack.center().x() - 0.025 * u, pack.top(), 0.05 * u, pack.height()))
-
-        body = QRectF(cx - 0.3 * u, cy - 0.12 * u, 0.6 * u, 0.46 * u)
-        grad = QLinearGradient(body.topLeft(), body.bottomLeft())
-        grad.setColorAt(0, QColor("#9b87ff"))
-        grad.setColorAt(1, QColor("#5b3fd1"))
-        painter.setBrush(grad)
-        painter.drawRoundedRect(body, 0.14 * u, 0.14 * u)
-        energy_color = QColor("#34d399") if self.runner_state != "stranded" else QColor("#fb4d6d")
-        painter.setBrush(energy_color)  # voyant de batterie sur le ventre
-        painter.drawRoundedRect(QRectF(cx - 0.1 * u, cy + 0.08 * u, 0.2 * u, 0.07 * u), 0.03 * u, 0.03 * u)
-
-        head = QRectF(cx - 0.27 * u, cy - 0.5 * u, 0.54 * u, 0.4 * u)
-        painter.setBrush(QColor("#b9a9ff"))
-        painter.drawRoundedRect(head, 0.14 * u, 0.14 * u)
-        visor = head.adjusted(0.05 * u, 0.07 * u, -0.05 * u, -0.07 * u)
-        painter.setBrush(QColor("#0e1018"))
-        painter.drawRoundedRect(visor, 0.1 * u, 0.1 * u)
-
-        eye = QColor("#fb4d6d") if self.runner_state == "stranded" else QColor("#22d3ee")
-        shift = d * 0.035 * u
-        for ex in (-0.1, 0.1):
-            center = QPointF(cx + ex * u + shift, visor.center().y())
-            glow = QRadialGradient(center, 0.13 * u)
-            glow.setColorAt(0, QColor(eye.red(), eye.green(), eye.blue(), 150))
-            glow.setColorAt(1, QColor(eye.red(), eye.green(), eye.blue(), 0))
-            painter.setBrush(glow)
-            painter.drawEllipse(center, 0.13 * u, 0.13 * u)
-            painter.setBrush(eye)
-            if self.runner_state == "arrived":  # yeux rieurs
-                painter.setBrush(Qt.NoBrush)
-                painter.setPen(QPen(eye, max(1.5, 0.04 * u), Qt.SolidLine, Qt.RoundCap))
-                painter.drawArc(QRectF(center.x() - 0.05 * u, center.y() - 0.03 * u, 0.1 * u, 0.08 * u), 0, 180 * 16)
-                painter.setPen(Qt.NoPen)
-            else:
-                painter.drawEllipse(center, 0.045 * u, 0.055 * u)
-
-        # antenne : le bulbe clignote doucement
-        painter.setPen(QPen(QColor("#b9a9ff"), max(1.2, 0.03 * u)))
-        painter.drawLine(QPointF(cx, head.top()), QPointF(cx, head.top() - 0.14 * u))
-        painter.setPen(Qt.NoPen)
-        tip = QColor("#fde047")
-        tip.setAlpha(170 + int(80 * math.sin(self.pulse * 6)))
-        painter.setBrush(tip)
-        painter.drawEllipse(QPointF(cx, head.top() - 0.17 * u), 0.05 * u, 0.05 * u)
+        """Volt, avec l'apparence choisie dans la boutique (un peu plus grand que sa case pour rester lisible)."""
+        draw_volt(painter, self.cell_center(self.runner), size * 1.5, self.skin, self.runner_dir, self.runner_state, self.pulse)

@@ -54,6 +54,7 @@ class Level:
     final: bool = False  # boss final de la campagne
     challenge: Optional[Dict[str, Any]] = None  # questions de choix / prédiction
     seed: int = 0
+    daily: str = ""  # date ISO si c'est la carte du jour
     _cache: Dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @property
@@ -69,6 +70,8 @@ class Level:
     @property
     def tag(self) -> str:
         """Étiquette du niveau dans l'interface."""
+        if self.daily:
+            return "COLIS DU JOUR"
         if self.final:
             return "BOSS FINAL"
         if self.boss:

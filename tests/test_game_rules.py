@@ -274,3 +274,45 @@ def test_pas_de_lecon_redondante_entre_mondes():
     assert len(set(lessons)) == len(lessons)
     maps = [(lv.map.rows, lv.map.cols, tuple(map(tuple, lv.map.tiles))) for lv in all_levels()]
     assert len(set(maps)) == len(maps)
+
+
+# --------------------------------------------------------------------------- #
+# Carte du jour
+# --------------------------------------------------------------------------- #
+def test_carte_du_jour_deterministe_et_variee():
+    from datetime import date, timedelta
+    from algovis.game.daily import daily_level
+
+    d = date(2026, 12, 19)
+    a, b = daily_level(d), daily_level(d)
+    assert a is b and a.id == "daily-2026-12-19" and a.daily == "2026-12-19" and a.world == 0 and a.tag == "COLIS DU JOUR"
+    from algovis.game import daily as daily_mod
+    daily_mod._CACHE.clear()
+    again = daily_level(d)
+    assert again.map.tiles == a.map.tiles and again.map.stops == a.map.stops and again.energy == a.energy
+    days = [daily_level(d + timedelta(days=i)) for i in range(30)]
+    assert len({lv.title for lv in days}) >= 4  # plusieurs obstacles du jour
+    assert len({tuple(map(tuple, lv.map.tiles)) for lv in days}) == 30
+
+
+def test_carte_du_jour_valide_sur_trois_mois():
+    from datetime import date, timedelta
+    from algovis.game.daily import daily_level
+
+    d = date(2026, 12, 19)
+    for i in range(90):
+        lv = daily_level(d + timedelta(days=i))
+        assert optimal_cost(lv) is not None and lv.map.has_variable_costs
+        if lv.energy is not None:
+            assert lv.energy >= optimal_cost(lv)
+        stars = {a: score_attempt(lv, run_attempt(lv, a, optimal_plan(lv)[1])).stars for a in lv.allowed}
+        assert max(stars.values()) == 3, (lv.id, stars)
+        assert stars[BFS] < 3 and stars[GREEDY] < 3, (lv.id, stars)  # le choix de l'algorithme compte
+        assert len(lv.stops) <= 2
+
+
+def test_une_fausse_date_est_refusee():
+    from algovis.ui.adventure.play import resolve_level
+
+    with pytest.raises(ValueError):
+        resolve_level("daily-pas-une-date")

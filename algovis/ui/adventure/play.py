@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zlib
+from datetime import date
 from typing import List, Optional, Set
 
 from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
 from algovis.algorithms.pathfinding import manhattan
 from algovis.animation import Pacer, run_duration, search_duration
 from algovis.game import quiz
+from algovis.game.daily import daily_level
 from algovis.game.levels import WORLDS, get_level
 from algovis.game.model import CHOOSE, MISSION, PREDICT, Level
 from algovis.game.progress import Gain, Progress
@@ -25,17 +27,16 @@ from algovis.ui.adventure.board import OVERLAY_COLORS, Board
 from algovis.ui.adventure.parts import EnergyBar, StarsWidget
 from algovis.ui.widgets import labeled, make_button
 
-WORLD_KEYS = {1: 0, 2: 3, 3: 5, 4: -2}  # une tonalité par monde (demi-tons)
+WORLD_KEYS = {0: 2, 1: 0, 2: 3, 3: 5, 4: -2}  # une tonalité par monde (demi-tons) ; 0 : carte du jour
 BOSS_COLOR = "#fb4d6d"
+DAILY_COLOR = "#fbbf24"
 
-BLURB = {
-    "BFS (largeur)": "Explore par vagues. Plus court en nombre de pas ; ignore les coûts.",
-    "DFS (profondeur)": "Fonce au bout d'un couloir avant de revenir. Aucune garantie.",
-    "Glouton (best-first)": "Va vers la case la plus proche de B. Rapide, sans garantie.",
-    "Dijkstra": "Développe la case la moins chère. Coût minimal garanti.",
-    "A*": "Dijkstra guidé par une heuristique. Optimal et économe en exploration.",
-}
 
+def resolve_level(level_id: str) -> Level:
+    """Niveau de la campagne, ou carte du jour (« daily-AAAA-MM-JJ »)."""
+    if level_id.startswith("daily-"):
+        return daily_level(date.fromisoformat(level_id[6:]))
+    return get_level(level_id)
 
 def _wrap(text: str, name: str = "body") -> QLabel:
     label = QLabel(text)
@@ -46,7 +47,7 @@ def _wrap(text: str, name: str = "body") -> QLabel:
 
 
 class ResultOverlay(QFrame):
-    """Écran de victoire / d'échec, affiché par-dessus le plateau."""
+    """Écran de fin : voile sombre sur le plateau et, au centre, une carte sobre (résultat, étoiles, leçon, 3 boutons)."""
 
     retry = Signal()
     nextLevel = Signal()
@@ -56,52 +57,63 @@ class ResultOverlay(QFrame):
         super().__init__(parent)
         self.setObjectName("overlay")
         self.hide()
-        self.layout_ = QVBoxLayout(self)
-        self.layout_.setContentsMargins(28, 22, 28, 22)
-        self.layout_.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 20, 20, 20)
+        self.card = QFrame()
+        self.card.setObjectName("resultCard")
+        self.card.setMaximumWidth(520)
+        outer.addStretch(1)
+        outer.addWidget(self.card, 0, Qt.AlignHCenter)
+        outer.addStretch(1)
+
+        lay = QVBoxLayout(self.card)
+        lay.setContentsMargins(30, 26, 30, 24)
+        lay.setSpacing(12)
         self.kicker = QLabel()
-        self.kicker.setObjectName("kicker")
-        self.title = QLabel()
-        self.title.setObjectName("advH2")
-        self.stars = StarsWidget(44)
-        self.stats = _wrap("", "stats")
-        self.details = _wrap("")
-        self.lesson = _wrap("", "lesson")
+        self.kicker.setObjectName("resultKicker")
+        self.kicker.setAlignment(Qt.AlignCenter)
+        self.stars = StarsWidget(54)
+        self.lesson = _wrap("", "resultLesson")
+        self.lesson.setAlignment(Qt.AlignCenter)
+        self.chip = QLabel()
+        self.chip.setObjectName("resultChip")
+        self.chip.setAlignment(Qt.AlignCenter)
+        self.chip.setTextFormat(Qt.RichText)
+        self.chip.setWordWrap(True)
+
         buttons = QHBoxLayout()
+        buttons.setSpacing(10)
         self.btn_map = make_button("Carte")
-        self.btn_map.setObjectName("ghost")
-        self.btn_retry = make_button("Rejouer")
-        self.btn_retry.setObjectName("ghost")
-        self.btn_next = make_button("Niveau suivant →")
-        self.btn_next.setObjectName("cta")
-        buttons.addWidget(self.btn_map)
-        buttons.addWidget(self.btn_retry)
-        buttons.addStretch(1)
-        buttons.addWidget(self.btn_next)
-        for w in (self.kicker, self.title):
-            self.layout_.addWidget(w)
-        self.layout_.addWidget(self.stars, 0, Qt.AlignLeft)
-        for w in (self.stats, self.details, self.lesson):
-            self.layout_.addWidget(w)
-        self.layout_.addLayout(buttons)
+        self.btn_map.setObjectName("btnMap")
+        self.btn_retry = make_button("↻  Rejouer")
+        self.btn_retry.setObjectName("btnRetry")
+        self.btn_next = make_button("Niveau suivant  →")
+        self.btn_next.setObjectName("btnNext")
+        for btn in (self.btn_map, self.btn_retry, self.btn_next):
+            buttons.addWidget(btn, 1)
+
+        lay.addWidget(self.kicker)
+        lay.addWidget(self.stars, 0, Qt.AlignHCenter)
+        lay.addWidget(self.lesson)
+        lay.addWidget(self.chip)
+        lay.addSpacing(4)
+        lay.addLayout(buttons)
         self.btn_map.clicked.connect(self.toMap)
         self.btn_retry.clicked.connect(self.retry)
         self.btn_next.clicked.connect(self.nextLevel)
-        self._fade = 0.0
 
-    def present(self, win: bool, kicker: str, title: str, stats: str, details: str, lesson: str, stars: int,
-                can_next: bool, boss: bool = False) -> None:
+    def present(self, win: bool, kicker: str, stars: int, lesson: str, chip: str, can_next: bool,
+                boss: bool = False) -> None:
+        accent = "#fbbf24" if (boss and win) else "#34d399" if win else "#fb4d6d"
         self.kicker.setText(kicker)
-        accent = BOSS_COLOR if (boss and not win) else "#34d399" if win else "#fb4d6d"
-        if boss and win:
-            accent = "#fbbf24"
         self.kicker.setStyleSheet(f"color: {accent};")
-        self.title.setText(title)
-        self.stats.setText(stats)
-        self.details.setText(details)
-        self.lesson.setText(f"<b>À retenir.</b> {lesson}")
+        self.lesson.setText(lesson)
+        self.lesson.setVisible(bool(lesson))
+        self.chip.setText(chip)
+        self.chip.setVisible(bool(chip))
+        self.btn_retry.setText("↻  Rejouer" if win else "↻  Réessayer")
         self.btn_next.setVisible(win and can_next)
-        self.stars.setVisible(True)
+        self.stars.setVisible(win)  # un échec n'affiche pas trois étoiles vides
         self.stars.show_earned(stars, animate=stars > 0)
         self.reposition()
         self.show()
@@ -111,10 +123,13 @@ class ResultOverlay(QFrame):
         parent = self.parentWidget()
         if parent is None:
             return
-        width = min(560, max(340, parent.width() - 40))
-        self.setFixedWidth(width)
-        self.adjustSize()
-        self.move((parent.width() - self.width()) // 2, max(10, (parent.height() - self.height()) // 2))
+        self.setGeometry(parent.rect())
+        width = max(320, min(520, parent.width() - 60))
+        self.card.setFixedWidth(width)
+        layout = self.card.layout()
+        layout.activate()
+        height = layout.totalHeightForWidth(width)  # le texte long passe à la ligne
+        self.card.setFixedHeight(height if height > 0 else self.card.sizeHint().height())
 
 
 class PlayScreen(QWidget):
@@ -132,6 +147,7 @@ class PlayScreen(QWidget):
         self.attempt: Optional[Attempt] = None
         self.result: Optional[Result] = None
         self.gain: Optional[Gain] = None
+        self.report: List[str] = []
         self.pacer = Pacer()
         self.search_rate = 100.0  # imposé par le niveau (opérations par seconde)
         self.run_scale = 1.0  # secondes de trajet (1 par unité de coût) écoulées par seconde réelle
@@ -167,6 +183,9 @@ class PlayScreen(QWidget):
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(8)
+        self.btn_back = make_button("← Carte")
+        self.btn_back.setObjectName("ghost")
+        self.btn_back.clicked.connect(self._leave)
         self.lbl_kicker = QLabel()
         self.lbl_kicker.setObjectName("kicker")
         self.lbl_title = QLabel()
@@ -178,6 +197,7 @@ class PlayScreen(QWidget):
         self.lbl_legend = _wrap("")
         self.energy = EnergyBar()
         self.lbl_stats = _wrap("", "stats")
+        lay.addWidget(self.btn_back, 0, Qt.AlignLeft)
         lay.addWidget(self.lbl_kicker)
         lay.addWidget(self.lbl_title)
         lay.addWidget(self.lbl_brief)
@@ -220,18 +240,12 @@ class PlayScreen(QWidget):
         lay = QHBoxLayout(bar)
         lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(14)
-        self.btn_back = make_button("← Carte")
-        self.btn_back.setObjectName("ghost")
-        self.btn_back.clicked.connect(self._leave)
         self.algo_box = QComboBox()
-        self.algo_box.currentTextChanged.connect(self._on_algo)
-        self.lbl_algo = _wrap("", "muted")
-        self.lbl_algo.setFixedSize(230, 54)
-        self.lbl_algo.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        algo_col = QVBoxLayout()
-        algo_col.setSpacing(3)
-        algo_col.addWidget(labeled("Algorithme", self.algo_box))
-        algo_col.addWidget(self.lbl_algo)
+        self.algo_box.setMinimumWidth(190)
+        self.lbl_length = QLabel("—")
+        self.lbl_length.setObjectName("slot")
+        self.lbl_length.setTextFormat(Qt.RichText)
+        self.lbl_length.setMinimumWidth(170)
         self.lbl_order = _wrap("", "muted")
         self.btn_run = make_button("▶  Lancer")
         self.btn_run.setObjectName("cta")
@@ -239,8 +253,8 @@ class PlayScreen(QWidget):
         self.btn_reset = make_button("Réinitialiser")
         self.btn_reset.setObjectName("ghost")
         self.btn_reset.clicked.connect(self.restart)
-        lay.addWidget(self.btn_back)
-        lay.addLayout(algo_col)
+        lay.addWidget(labeled("Choix d'algorithme", self.algo_box))
+        lay.addWidget(labeled("Longueur du chemin", self.lbl_length))
         lay.addWidget(self.lbl_order, 1)
         lay.addWidget(self.btn_reset)
         lay.addWidget(self.btn_run)
@@ -252,14 +266,8 @@ class PlayScreen(QWidget):
         self.quiz_lay = QVBoxLayout(bar)
         self.quiz_lay.setContentsMargins(16, 12, 16, 12)
         self.quiz_lay.setSpacing(8)
-        top = QHBoxLayout()
-        back = make_button("← Carte")
-        back.setObjectName("ghost")
-        back.clicked.connect(self._leave)
         self.lbl_prompt = _wrap("", "advH3")
-        top.addWidget(back)
-        top.addWidget(self.lbl_prompt, 1)
-        self.quiz_lay.addLayout(top)
+        self.quiz_lay.addWidget(self.lbl_prompt)
         self.choices_host = QWidget()
         self.choices_lay = QVBoxLayout(self.choices_host)
         self.choices_lay.setContentsMargins(0, 0, 0, 0)
@@ -284,23 +292,28 @@ class PlayScreen(QWidget):
     def load(self, level_id: str, keep: bool = False) -> None:
         """Charge un niveau. ``keep`` : on garde l'historique (réinitialiser ne refait pas les questions)."""
         self.stop()
-        lv = get_level(level_id)
+        lv = resolve_level(level_id)
         same = keep and self.level is not None and self.level.id == level_id
         self.level = lv
-        world = WORLDS[lv.world - 1]
         self.overlay.hide()
+        self.board.skin = self.progress.skin
         self.mistakes = 0
         self.attempt = self.result = self.gain = self.runner = self.courier = None
+        self.report = []
         if not same:
             self.tried = set()
             self.pretest_index = self.pretest_mistakes = 0
             self.pretest_done = not lv.pretest
         if self.sound:
             self.sound.start_piece(zlib.crc32(lv.id.encode()), WORLD_KEYS.get(lv.world, 0))
-        color = BOSS_COLOR if lv.boss else world.color
-        self.lbl_kicker.setText(f"MONDE {lv.world} · NIVEAU {lv.index} · {lv.tag}")
+        if lv.daily:
+            color, where = DAILY_COLOR, f"{lv.tag} · {date.fromisoformat(lv.daily).strftime('%d/%m/%Y')}"
+        else:
+            color, where = BOSS_COLOR if lv.boss else WORLDS[lv.world - 1].color, f"MONDE {lv.world} · NIVEAU {lv.index} · {lv.tag}"
+        self.lbl_kicker.setText(where)
         self.lbl_kicker.setStyleSheet(f"color: {color};")
         self.lbl_title.setText(("♛ " if lv.boss else "") + lv.title)
+        self.lbl_length.setText("—")
         self.lbl_brief.setText(lv.brief)
         self.lbl_tip.setText(f"<b>Conseil.</b> {lv.tip}")
         self.lbl_goals.setText(self._goals_html(lv))
@@ -314,7 +327,6 @@ class PlayScreen(QWidget):
             self.algo_box.addItems(list(lv.allowed))
             self.algo_box.blockSignals(False)
             self.algo_box.setEnabled(len(lv.allowed) > 1)
-            self._on_algo(self.algo_box.currentText())
             self.board.order = [lv.stops[0]] if len(lv.stops) == 1 else []
             self.btn_run.setText("▶  Lancer")
             if self.pretest_done:
@@ -357,9 +369,6 @@ class PlayScreen(QWidget):
         self.phase = "idle"
         self.controls.setCurrentIndex(0)
         self._refresh_order()
-
-    def _on_algo(self, text: str) -> None:
-        self.lbl_algo.setText(BLURB.get(text, ""))
 
     def _refresh_order(self) -> None:
         lv = self.level
@@ -490,9 +499,11 @@ class PlayScreen(QWidget):
 
     def _update_stats(self) -> None:
         r, a = self.runner, self.attempt
-        explored = r.explored if r else 0
-        cost = f" · coût du chemin <b>{a.cost}</b>" if a and a.reached else ""
-        self.lbl_stats.setText(f"Cases explorées <b>{explored}</b>{cost}")
+        self.lbl_stats.setText(f"Cases explorées <b>{r.explored if r else 0}</b>")
+        if a and a.reached:
+            self.lbl_length.setText(f"<b>{a.steps} pas</b> · coût <b>{a.cost}</b>")
+        else:
+            self.lbl_length.setText("—")
 
     # ----------------------------------------------------------- résultats
     def _world_set(self) -> Set[int]:
@@ -500,7 +511,10 @@ class PlayScreen(QWidget):
 
     def _register(self, stars: int, score: int) -> List[int]:
         before = self._world_set()
-        self.gain = self.progress.register(self.level.id, stars, score)
+        if self.level.daily:
+            self.gain = self.progress.register_daily(date.fromisoformat(self.level.daily), stars)
+        else:
+            self.gain = self.progress.register(self.level.id, stars, score)
         self.progressChanged.emit()
         return sorted(self._world_set() - before)
 
@@ -516,17 +530,7 @@ class PlayScreen(QWidget):
         self.result = res = score_attempt(lv, attempt, ctx)
         new_worlds = self._register(res.stars, res.score)
 
-        if res.stars == 0:
-            title = "Aucun chemin trouvé" if not attempt.reached else "Panne d'énergie !"
-            stats = ("La carte est bloquée entre deux de vos points." if not attempt.reached
-                     else f"Le chemin coûte {attempt.cost} ; réserve : {lv.energy}.")
-        else:
-            title = {1: "Arrivé, mais la leçon n'est pas acquise", 2: "Bonne base", 3: "Leçon maîtrisée"}[res.stars]
-            stats = (f"Coût <b>{attempt.cost}</b> (minimum possible : {res.optimal}) · {attempt.steps} pas · "
-                     f"{attempt.explored} cases explorées · score <b>{res.score}</b>")
-        parts = [self._criteria_html(res)]
-        parts.append("<br>".join(explain(lv, attempt, res)))
-        parts.append(self._gain_text(new_worlds))
+        self.report = explain(lv, attempt, res)
         if self.sound:
             self.sound.jingle(result_jingle(res.stars))
             if new_worlds:
@@ -538,43 +542,31 @@ class PlayScreen(QWidget):
             kicker = "BOSS VAINCU" if win else "BOSS INVAINCU"
         else:
             kicker = "MISSION ACCOMPLIE" if win else "MISSION ÉCHOUÉE"
-        self._show_overlay(win, kicker, title, stats, "<br><br>".join(p for p in parts if p), res.stars)
+        # Une seule petite leçon : celle du niveau si elle est maîtrisée, sinon ce qui s'est réellement passé.
+        lesson = lv.lesson if res.stars == 3 else (self.report[0] if self.report else lv.lesson)
+        self._show_overlay(win, kicker, lesson, res.stars, new_worlds)
 
-    def _criteria_html(self, res: Result) -> str:
-        """Pourquoi ce nombre d'étoiles : chaque critère, avec ✓ ou ✗, et la prochaine étoile à viser."""
-        rows, next_hint = [], ""
-        if res.stars == 0:
-            return ""
-        for tier, label in ((2, "★★"), (3, "★★★")):
-            for crit, met in res.met(tier):
-                mark = "<span style='color:#34d399'>✓</span>" if met else "<span style='color:#fb4d6d'>✗</span>"
-                rows.append(f"{mark} <span style='color:#fbbf24'>{label}</span> {crit.text}")
-                if not met and not next_hint and tier == res.stars + 1:
-                    next_hint = crit.text
-        if res.stars < 3 and next_hint:
-            rows.append(f"<span style='color:#8c94ab'>Pour l'étoile suivante : {next_hint.lower()}.</span>")
-        return "<br>".join(rows)
-
-    def _gain_text(self, new_worlds: List[int]) -> str:
+    def _chip_html(self, new_worlds: List[int]) -> str:
+        """Une ligne discrète : colis livré/perdu, pièces gagnées, déblocages."""
         g = self.gain
         parts = []
-        if g.xp:
-            parts.append(f"<b>+{g.xp} XP</b> ({g.breakdown()})")
+        if g.delivered:
+            parts.append("Colis livré" + (f" · <b style='color:#fbbf24'>+{g.coins} pièces</b>" if g.coins else ""))
         else:
-            parts.append("Aucun nouveau gain : rejouer ne rapporte que les progrès")
-        if g.rank_up:
-            parts.append(f"<b>nouveau rang : {g.rank}</b>")
+            parts.append("Colis perdu")
+        if g.title_up:
+            parts.append(f"Nouveau titre : <b>{g.title_up}</b>")
         for n in new_worlds:
-            parts.append(f"<b>Monde {n} débloqué : {WORLDS[n - 1].name}</b>")
-        return " · ".join(parts)
+            parts.append(f"Monde {n} débloqué : <b>{WORLDS[n - 1].name}</b>")
+        return "<br>".join(parts)
 
-    def _show_overlay(self, win: bool, kicker: str, title: str, stats: str, details: str, stars: int) -> None:
-        nxt = self.progress.next_level(self.level.id)
+    def _show_overlay(self, win: bool, kicker: str, lesson: str, stars: int, new_worlds: List[int]) -> None:
+        nxt = None if self.level.daily else self.progress.next_level(self.level.id)
         can_next = nxt is not None and self.progress.level_unlocked(nxt)
-        self.overlay.present(win, kicker, title, stats, details, self.level.lesson, stars, can_next, boss=bool(self.level.boss))
+        self.overlay.present(win, kicker, stars, lesson, self._chip_html(new_worlds), can_next, boss=bool(self.level.boss))
 
     def _go_next(self) -> None:
-        nxt = self.progress.next_level(self.level.id)
+        nxt = None if self.level.daily else self.progress.next_level(self.level.id)
         if nxt:
             self.levelRequested.emit(nxt)
 
@@ -717,6 +709,4 @@ class PlayScreen(QWidget):
         self.btn_finish.hide()
         if self.sound:
             self.sound.jingle(result_jingle(stars))
-        title = {1: "Trouvé, mais avec des erreurs", 2: "Bonne base", 3: "Sans faute"}[stars]
-        stats = f"{self.mistakes} erreur{'s' if self.mistakes > 1 else ''} · score <b>{score}</b>"
-        self._show_overlay(True, "QUIZ RÉUSSI", title, stats, self._gain_text(new_worlds), stars)
+        self._show_overlay(True, "QUIZ RÉUSSI", lv.lesson, stars, new_worlds)

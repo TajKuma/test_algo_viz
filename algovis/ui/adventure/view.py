@@ -7,11 +7,11 @@ from typing import Optional
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QScrollArea, QStackedWidget
 
-from algovis.game.levels import get_level
 from algovis.game.progress import Progress
 from algovis.sound import SoundEngine
 from algovis.ui.adventure.hub import HubScreen
-from algovis.ui.adventure.play import PlayScreen
+from algovis.ui.adventure.play import PlayScreen, resolve_level
+from algovis.ui.adventure.shop_screen import ShopScreen
 
 
 class AdventureView(QStackedWidget):
@@ -27,20 +27,32 @@ class AdventureView(QStackedWidget):
         self.play = PlayScreen(self.progress, sound)
         self.addWidget(scroll)
         self.addWidget(self.play)
+        self.shop = ShopScreen(self.progress)
+        self.addWidget(self.shop)
+        self.hub.shopRequested.connect(self.open_shop)
+        self.shop.backToMap.connect(self.show_map)
+        self.shop.purchased.connect(lambda _i: self.sound and self.sound.jingle("unlock"))
         self.hub.levelChosen.connect(self.open_level)
         self.play.backToMap.connect(self.show_map)
         self.play.levelRequested.connect(self.open_level)
         self.play.progressChanged.connect(self.hub.refresh)
 
     def open_level(self, level_id: str) -> None:
-        if not self.progress.level_unlocked(level_id):
+        if not level_id.startswith("daily-") and not self.progress.level_unlocked(level_id):
             return
-        lv = get_level(level_id)
+        lv = resolve_level(level_id)
         if self.sound:
             self.sound.jingle("click")
-        self.hub.world = lv.world
+        if lv.world:
+            self.hub.world = lv.world
         self.play.load(level_id)
         self.setCurrentWidget(self.play)
+
+    def open_shop(self) -> None:
+        if self.sound:
+            self.sound.jingle("click")
+        self.shop.refresh()
+        self.setCurrentWidget(self.shop)
 
     def show_map(self) -> None:
         self.play.stop()

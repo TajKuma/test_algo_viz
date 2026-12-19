@@ -37,7 +37,6 @@ from algovis.ui.widgets import (
     SpeedControl,
     StatTile,
     fmt_int,
-    fmt_seconds,
     labeled,
     make_button,
     make_card,
@@ -265,7 +264,6 @@ class PathfindingTab(QWidget):
         self.walking = False
         self._walk_idx = 0
         self._walk_frac = 0.0
-        self._walk_time: Optional[float] = None  # secondes de trajet écoulées ; None = pas encore parcouru
 
         self._clock = QElapsedTimer()
         self.timer = QTimer(self)
@@ -331,7 +329,6 @@ class PathfindingTab(QWidget):
 
         self.t_explored = StatTile("Cases explorées")
         self.t_length = StatTile("Longueur du chemin")
-        self.t_time = StatTile("Temps de trajet", with_bar=True)
         self.t_efficiency = StatTile("Efficacité")
 
         self.info_label = QLabel()
@@ -362,7 +359,7 @@ class PathfindingTab(QWidget):
         layout.addWidget(top)
         layout.addLayout(tools)
         layout.addWidget(self.canvas, 1)
-        layout.addLayout(stats_row([self.t_explored, self.t_length, self.t_time, self.t_efficiency]))
+        layout.addLayout(stats_row([self.t_explored, self.t_length, self.t_efficiency]))
         layout.addLayout(info_row)
         layout.addWidget(help_label)
         layout.addWidget(self.rank_label)
@@ -511,7 +508,7 @@ class PathfindingTab(QWidget):
 
     # --------------------------------------------------------------- coureur
     def start_walk(self) -> None:
-        """Un coureur suit le chemin : 1 case = 1 s, une case de boue = 5 s."""
+        """Un coureur suit le chemin : une case de boue le ralentit autant qu'elle coûte."""
         c = self.canvas
         if self.state != "done" or len(c.path) < 2:
             return
@@ -519,7 +516,6 @@ class PathfindingTab(QWidget):
         self.walking = True
         self._walk_idx = 0
         self._walk_frac = 0.0
-        self._walk_time = 0.0
         c.walk_idx = 0
         c.walker = (float(c.path[0][0]), float(c.path[0][1]))
         self._walk_clock.restart()
@@ -529,7 +525,6 @@ class PathfindingTab(QWidget):
     def _stop_walk(self) -> None:
         self.walk_timer.stop()
         self.walking = False
-        self._walk_time = None
         self._walk_idx = 0
         self._walk_frac = 0.0
         self.canvas.walker = None
@@ -540,7 +535,7 @@ class PathfindingTab(QWidget):
         self._walk_advance(dt * walk_factor(self.speed_control.value) / WALK_UNIT)
 
     def _walk_advance(self, seconds: float) -> None:
-        """Fait avancer le coureur de ``seconds`` secondes de trajet (pas de temps réel)."""
+        """Fait avancer le coureur de ``seconds`` unités de coût (purement visuel, aucun chronomètre)."""
         c = self.canvas
         path = c.path
         if not self.walking or len(path) < 2:
@@ -552,13 +547,11 @@ class PathfindingTab(QWidget):
             remaining = cost * (1.0 - self._walk_frac)
             if seconds >= remaining:
                 seconds -= remaining
-                self._walk_time += remaining
                 self._walk_idx += 1
                 self._walk_frac = 0.0
                 entered = nxt
             else:
                 self._walk_frac += seconds / cost
-                self._walk_time += seconds
                 seconds = 0.0
 
         arrived = self._walk_idx >= len(path) - 1
@@ -651,7 +644,6 @@ class PathfindingTab(QWidget):
         if not c.path:
             failed = self.state == "done"
             self.t_length.set("—", "aucun chemin" if failed else "", color=theme.DANGER if failed else None)
-            self.t_time.set("—", "")
             self.t_efficiency.set("—", "")
             return
 
@@ -660,22 +652,15 @@ class PathfindingTab(QWidget):
         mud = sum(1 for cell in c.path[1:] if cell in g.weights)
         self.t_length.set(
             f"{steps} pas",
-            f"dont {mud} case{'s' if mud > 1 else ''} de boue" if mud else "aucune boue traversée",
+            f"coût {cost} · dont {mud} case{'s' if mud > 1 else ''} de boue" if mud else f"coût {cost} · aucune boue",
         )
-
-        if self._walk_time is None:
-            self.t_time.set(fmt_seconds(cost), f"1 case = 1 s · boue = {MUD_COST} s")
-        elif self.walking:
-            self.t_time.set(fmt_seconds(self._walk_time), f"sur {cost} s", progress=self._walk_time / max(cost, 1))
-        else:
-            self.t_time.set(fmt_seconds(cost), "arrivé !", progress=1.0, color=theme.OK)
 
         if self._optimal is not None and cost > 0:
             efficiency = self._optimal / cost
             perfect = efficiency >= 0.9999
             self.t_efficiency.set(
                 f"{round(100 * efficiency)} %",
-                "chemin optimal" if perfect else f"optimal : {self._optimal} s",
+                "chemin optimal" if perfect else f"coût optimal : {self._optimal}",
                 color=theme.OK if perfect else theme.WARN,
             )
         else:
@@ -685,13 +670,13 @@ class PathfindingTab(QWidget):
         ordered = sorted(self._scores.items(), key=lambda item: (not item[1][0], item[1][1], item[1][2]))
         entries = []
         for name, (found, cost, explored) in ordered:
-            detail = f"{cost} s · {explored} cases" if found else "aucun chemin"
+            detail = f"coût {cost} · {explored} cases" if found else "aucun chemin"
             entries.append((name, detail))
         self.rank_label.setText(
             ranking_html(
                 entries,
                 "Lancez plusieurs algorithmes sur la même grille pour les comparer "
-                "(temps de trajet, puis nombre de cases explorées).",
+                "(coût du chemin, puis nombre de cases explorées).",
                 limit=5,
             )
         )

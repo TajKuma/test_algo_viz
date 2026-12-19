@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from algovis.animation import run_duration, search_duration  # noqa: E402
 from algovis.game.levels import ASTAR, BFS, DFS, DIJKSTRA, GREEDY, all_levels, get_level  # noqa: E402
 from algovis.game.progress import Progress  # noqa: E402
-from algovis.game.rules import optimal_plan, run_attempt  # noqa: E402
+from algovis.game.rules import Context, optimal_plan, run_attempt, score_attempt  # noqa: E402
 from algovis.ui.adventure.style import ADVENTURE_QSS  # noqa: E402
 from algovis.ui.main_window import MainWindow  # noqa: E402
 from algovis.ui.theme import STYLESHEET  # noqa: E402
@@ -94,12 +94,17 @@ def test_la_carte_montre_les_quatre_mondes_et_verrouille(win):
     assert win.adventure.currentWidget() is win.adventure.scroll
 
 
-def test_le_profil_affiche_un_rang_nomme(win):
+def test_le_profil_montre_les_colis_et_les_pieces(win):
     hub = win.adventure.hub
-    assert hub.lbl_level.text() == "Stagiaire livreur" and "RANG 1 / 8" in hub.lbl_rank.text()
+    assert hub.lbl_level.text() == "Stagiaire" and "0" in hub.lbl_parcels.text()
+    assert "XP" not in hub.lbl_goal.text() and "colis livrés" in hub.lbl_parcels.text()
     win.adventure.progress.register("1-1", 3, 1000)
+    win.adventure.progress.register("1-2", 0, 0)
     hub.refresh()
-    assert "XP" in hub.lbl_xp.text() and "Livreur" in hub.lbl_xp.text()  # prochain rang visé
+    assert "<b style='color:#34d399'>1</b> colis livrés" in hub.lbl_parcels.text()
+    assert "<b style='color:#fb4d6d'>1</b> perdus" in hub.lbl_parcels.text()
+    assert str(win.adventure.progress.coins) in hub.lbl_coins.text()
+    assert "Encore 4 colis livrés" in hub.lbl_goal.text() and "Livreur" in hub.lbl_goal.text()
 
 
 def test_les_boss_ont_une_carte_distincte(win):
@@ -119,7 +124,7 @@ def test_les_mondes_se_debloquent_en_battant_le_boss(win):
     unlock_before(win, "1-5")
     screen = play(win, "1-5", BFS)
     assert screen.result.stars >= 1 and "BOSS VAINCU" in screen.overlay.kicker.text()
-    assert "Monde 2 débloqué" in screen.overlay.details.text()
+    assert "Monde 2 débloqué" in screen.overlay.chip.text()
     assert win.adventure.progress.world_unlocked(2)
     assert any(c.enabled_card for c in win.adventure.hub.world_cards[1:2])
 
@@ -187,9 +192,8 @@ def test_les_erreurs_aux_questions_coutent_des_etoiles(win):
 def test_mauvais_algorithme_une_etoile_et_explication(win):
     unlock_before(win, "1-2")
     screen = play(win, "1-2", DFS)
-    assert screen.result.stars == 1 and "DFS" in screen.overlay.details.text()
-    assert "✗" in screen.overlay.details.text() and "Pour l'étoile suivante" in screen.overlay.details.text()
-    assert "Arrivé, mais la leçon" in screen.overlay.title.text()
+    assert screen.result.stars == 1 and "DFS" in screen.overlay.lesson.text()  # ce qui s'est réellement passé
+    assert "Colis livré" in screen.overlay.chip.text() and screen.overlay.stars.earned == 1
 
 
 def test_comparer_deux_algorithmes_debloque_la_troisieme_etoile(win):
@@ -253,7 +257,7 @@ def test_le_meilleur_ordre_donne_trois_etoiles(win):
     lv = get_level("4-2")
     assert play(win, "4-2", ASTAR, optimal_plan(lv)[1]).result.stars == 3
     worst = play(win, "4-2", ASTAR, lv.stops)
-    assert worst.result.stars < 3 and "ordre" in worst.overlay.details.text().lower()
+    assert worst.result.stars < 3 and any("ordre" in line.lower() for line in worst.report)
 
 
 # --------------------------------------------------------------------------- jingles
@@ -464,3 +468,166 @@ def test_chaque_niveau_s_ouvre_sans_erreur(win):
         assert win.adventure.play.level.id == lv.id
         win.adventure.play.grab()
         win.adventure.show_map()
+
+
+# --------------------------------------------------------------------------- panneau gauche et barre de mission
+def test_carte_en_haut_du_panneau_gauche_et_pas_de_description_d_algo(win):
+    screen = play_open(win, "1-1")
+    panel = screen.btn_back.parentWidget()
+    assert panel.layout().itemAt(0).widget() is screen.btn_back and panel.width() == 330
+    assert not hasattr(screen, "lbl_algo")
+    assert screen.btn_back not in screen.controls.widget(0).findChildren(type(screen.btn_back))
+    texts = [lbl.text() for lbl in screen.controls.widget(0).findChildren(type(screen.lbl_length))]
+    assert "CHOIX D'ALGORITHME" in texts and "LONGUEUR DU CHEMIN" in texts
+
+
+def play_open(win, level_id):
+    win.adventure.open_level(level_id)
+    pass_pretest(win.adventure.play)
+    return win.adventure.play
+
+
+def test_longueur_du_chemin_indique_pas_et_cout(win):
+    unlock_before(win, "2-1")
+    screen = play(win, "2-1", DIJKSTRA)
+    a = screen.attempt
+    assert screen.lbl_length.text() == f"<b>{a.steps} pas</b> · coût <b>{a.cost}</b>"
+    screen.restart()
+    assert screen.lbl_length.text() == "—"
+
+
+# --------------------------------------------------------------------------- écran de fin
+def test_ecran_de_fin_sobre_et_centre(win):
+    unlock_before(win, "1-2")
+    screen = play(win, "1-2", BFS)
+    ov = screen.overlay
+    assert ov.isVisible() and ov.geometry() == screen.board_host.rect()
+    card_center = ov.card.geometry().center()
+    assert abs(card_center.x() - ov.width() / 2) <= 2 and abs(card_center.y() - ov.height() / 2) <= 2
+    assert "ACCOMPLIE" in ov.kicker.text() and ov.stars.earned == screen.result.stars
+    assert ov.lesson.text() and not hasattr(ov, "stats") and not hasattr(ov, "details")
+    assert ov.btn_retry.text().startswith("↻") and "Niveau suivant" in ov.btn_next.text()
+    colors = {b.objectName() for b in (ov.btn_map, ov.btn_retry, ov.btn_next)}
+    assert colors == {"btnMap", "btnRetry", "btnNext"}
+    sheet = ADVENTURE_QSS
+    for name in colors:
+        assert f"QPushButton#{name}" in sheet
+    bg = [line.split("background:")[1].split(";")[0].strip() for line in sheet.splitlines()
+          if line.startswith(("QPushButton#btnMap {", "QPushButton#btnRetry {", "QPushButton#btnNext {"))]
+    assert len(set(bg)) == 3
+
+
+def test_ecran_de_fin_actions(win):
+    unlock_before(win, "1-2")
+    screen = play(win, "1-2", BFS)
+    seen = []
+    screen.backToMap.connect(lambda: seen.append("map"))
+    screen.levelRequested.connect(seen.append)
+    screen.overlay.btn_next.click()
+    screen.overlay.btn_map.click()
+    assert seen == ["1-3", "map"]
+    screen = play(win, "1-2", BFS)
+    screen.overlay.btn_retry.click()
+    assert not screen.overlay.isVisible() and screen.phase == "idle" and screen.level.id == "1-2"
+
+
+def test_echec_affiche_colis_perdu_sans_etoiles_ni_suivant(win):
+    unlock_before(win, "1-4")
+    screen = play(win, "1-4", DFS)  # panne d'énergie : le chemin de DFS coûte plus que la batterie
+    assert screen.result.stars == 0
+    ov = screen.overlay
+    assert "ÉCHOUÉE" in ov.kicker.text() and "Colis perdu" in ov.chip.text()
+    assert ov.btn_retry.text() == "↻  Réessayer" and not ov.btn_next.isVisible() and not ov.stars.isVisible()
+    assert win.adventure.progress.lost == 1
+
+
+def test_la_victoire_montre_les_pieces_gagnees(win):
+    unlock_before(win, "1-2")
+    before = win.adventure.progress.coins
+    screen = play(win, "1-2", BFS)
+    gained = win.adventure.progress.coins - before
+    assert gained > 0 and f"+{gained} pièces" in screen.overlay.chip.text()
+    assert win.adventure.progress.delivered == 2  # 1-1 (débloqué par le test) + 1-2
+
+
+# --------------------------------------------------------------------------- carte du jour
+def test_colis_du_jour_depuis_la_carte(win):
+    from algovis.game.daily import daily_level
+
+    hub = win.adventure.hub
+    lv = daily_level(hub.today)
+    assert lv.title.removeprefix("Colis du jour : ") == hub.lbl_daily_title.text()
+    assert hub.btn_daily.text() == "Livrer le colis du jour"
+    hub.btn_daily.click()
+    screen = win.adventure.play
+    assert win.adventure.currentWidget() is screen and screen.level.daily == hub.today.isoformat()
+    assert "COLIS DU JOUR" in screen.lbl_kicker.text() and "Mission" not in screen.lbl_kicker.text()
+
+
+def test_colis_du_jour_livre_recompense_et_serie(win):
+    from algovis.game.daily import daily_level
+    from algovis.game.progress import COINS_DAILY
+
+    adv = win.adventure
+    lv = daily_level(adv.hub.today)
+    best = next(a for a in (ASTAR, DIJKSTRA)  # selon le jour, seul A* explore assez peu pour la 3e étoile
+                if score_attempt(lv, run_attempt(lv, a, optimal_plan(lv)[1]), Context(frozenset(lv.allowed))).stars == 3)
+    screen = play(win, lv.id, best, optimal_plan(lv)[1])
+    assert screen.result.stars == 3 and adv.progress.daily_record(adv.hub.today).stars == 3
+    ov = screen.overlay
+    assert "COLIS DU JOUR" not in ov.kicker.text() and not ov.btn_next.isVisible()  # pas de « niveau suivant »
+    assert adv.progress.coins >= COINS_DAILY and adv.progress.delivered == 1
+    assert all(adv.progress.stars(l.id) == 0 for l in all_levels())  # la campagne n'est pas touchée
+    adv.show_map()
+    assert "Série" in adv.hub.lbl_daily_info.text() and adv.hub.btn_daily.text() == "Rejouer le colis du jour"
+    assert adv.hub.world == 1
+
+
+def test_colis_du_jour_mauvais_algorithme_ne_donne_pas_trois_etoiles(win):
+    from algovis.game.daily import daily_level
+
+    lv = daily_level(win.adventure.hub.today)
+    screen = play(win, lv.id, BFS, optimal_plan(lv)[1])
+    assert screen.result.stars < 3
+
+
+# --------------------------------------------------------------------------- boutique et apparence
+def test_boutique_achat_apercu_et_apparence_en_jeu(win):
+    from algovis.game import shop
+
+    adv = win.adventure
+    adv.hub.btn_shop.click()
+    assert adv.currentWidget() is adv.shop
+    card = adv.shop.cards["body_cyan"]
+    assert card.state() == "locked" and adv.shop.cards["body_violet"].state() == "equipped"
+    adv.shop.choose("body_cyan")
+    assert "manque" in adv.shop.lbl_msg.text() and card.state() == "locked"
+    adv.progress.coins = 500
+    adv.shop.choose("body_cyan")
+    assert card.state() == "equipped" and adv.progress.coins == 500 - shop.BY_ID["body_cyan"].price
+    assert adv.shop.preview.skin == adv.progress.skin
+    adv.shop.choose("body_violet")  # possédé : on rééquipe sans payer
+    assert adv.progress.loadout["body"] == "body_violet"
+    adv.shop.choose("hat_crown")
+    adv.shop.btn_back.click()
+    assert adv.currentWidget() is adv.scroll and str(adv.progress.coins) in adv.hub.lbl_coins.text()
+    adv.open_level("1-1")
+    assert adv.play.board.skin.hat == "crown" and adv.play.board.skin == adv.progress.skin
+
+
+def test_toutes_les_apparences_se_dessinent(app):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter
+
+    from algovis.game import shop
+    from algovis.ui.adventure.volt import draw_volt
+
+    for item in shop.ITEMS:
+        skin = shop.preview_skin(shop.DEFAULT_LOADOUT, item.id)
+        for state in ("run", "idle", "arrived", "stranded"):
+            img = QImage(80, 80, QImage.Format_ARGB32)
+            img.fill(0)
+            painter = QPainter(img)
+            draw_volt(painter, QPointF(40, 40), 60, skin, -1.0, state, 0.3)
+            painter.end()
+            assert any(img.pixelColor(x, y).alpha() for x in range(0, 80, 4) for y in range(0, 80, 4)), (item.id, state)

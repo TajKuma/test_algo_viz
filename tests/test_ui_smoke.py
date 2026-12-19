@@ -223,7 +223,8 @@ def test_tuiles_du_pathfinding_sur_grille_vide(window):
     start, goal = tab.canvas.start, tab.canvas.goal
     steps = abs(start[0] - goal[0]) + abs(start[1] - goal[1])
     assert tab.t_length.value_text == f"{steps} pas"
-    assert tab.t_time.value_text == f"{steps},0 s"
+    assert tab.t_length.sub_text.startswith(f"coût {steps}")  # le coût est indiqué dans la tuile de longueur
+    assert not hasattr(tab, "t_time")
     assert tab.t_efficiency.value_text == "100 %"
 
 
@@ -255,22 +256,29 @@ def test_le_coureur_est_ralenti_par_la_boue(window):
     tab.start_walk()
     tab._walk_advance(3.0)  # 2 cases normales (2 s) puis 1 s sur les 5 de la boue
     assert tab._walk_idx == 2 and tab._walk_frac == pytest.approx(0.2)
-    assert tab._walk_time == pytest.approx(3.0)
     assert tab.walking and tab.canvas.walker is not None
     tab._walk_advance(10_000)
     assert not tab.walking and tab.canvas.walker is None
-    assert tab._walk_time == pytest.approx(5 + MUD_COST)
-    assert tab.t_time.sub_text == "arrivé !"
 
 
-def test_chrono_en_direct_pendant_la_course(window):
+def test_plus_aucune_notion_de_temps_dans_le_pathfinding(window):
+    """Le laboratoire parle de coût : pas de tuile de temps, pas de chronomètre, pas de « s » dans les stats."""
     tab = window.pathfinding_tab
     tab.clear_all()
     tab.run_instant()
     tab.start_walk()
     tab._walk_advance(4.0)
-    assert tab.t_time.value_text == "4,0 s"
-    assert tab.t_time.sub_text.startswith("sur ")
+    assert not hasattr(tab, "_walk_time") and not hasattr(tab, "t_time")
+    texts = [t.value_text + " " + t.sub_text for t in (tab.t_explored, tab.t_length, tab.t_efficiency)]
+    assert not any(" s" in text.replace("cases", "").replace("pas", "") for text in texts), texts
+    assert "coût" in tab.t_length.sub_text
+
+
+def test_le_classement_pathfinding_parle_de_cout(window):
+    tab = window.pathfinding_tab
+    tab.clear_all()
+    tab.run_instant()
+    assert "coût" in tab.rank_label.text() and " s ·" not in tab.rank_label.text()
 
 
 def test_modifier_la_grille_arrete_le_coureur_et_vide_le_classement(window):

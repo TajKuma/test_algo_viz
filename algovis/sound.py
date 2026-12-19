@@ -26,7 +26,7 @@ import tempfile
 import time
 import wave
 from array import array
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 
@@ -150,7 +150,7 @@ class SoundEngine(QObject):
         self._last_play = 0.0
         self._last_tick = time.monotonic()
         self._voice = 0
-        self._effects: Dict[Tuple[str, int, int], "QSoundEffect"] = {}
+        self._effects: Dict[Tuple[str, int, int], Any] = {}
         self._dir = ""
         self._warm: List[Tuple[str, int]] = []
         self.timer = QTimer(self)
@@ -238,7 +238,7 @@ class SoundEngine(QObject):
         effect.play()
 
     # ----------------------------------------------------------- ressources
-    def _effect(self, timbre: str, semitone: int, voice: int) -> "QSoundEffect":
+    def _effect(self, timbre: str, semitone: int, voice: int) -> Any:
         key = (timbre, semitone, voice)
         effect = self._effects.get(key)
         if effect is None:
