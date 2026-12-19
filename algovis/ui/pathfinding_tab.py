@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from algovis.animation import Pacer, walk_factor
 from algovis.algorithms.pathfinding import (
     ALGORITHMS,
     FRONTIER,
@@ -33,7 +34,7 @@ from algovis.algorithms.pathfinding import (
 from algovis.sound import SoundEngine
 from algovis.ui import theme
 from algovis.ui.widgets import (
-    SpeedSelector,
+    SpeedControl,
     StatTile,
     fmt_int,
     fmt_seconds,
@@ -49,7 +50,6 @@ DEFAULT_START: Cell = (ROWS // 2, 6)
 DEFAULT_GOAL: Cell = (ROWS // 2, COLS - 7)
 PULSE_LENGTH = 40  # nombre de cases « encore brillantes » derrière le front d'exploration
 
-BASE_RATE = 40.0  # cases explorées par seconde à la vitesse ×1
 WALK_UNIT = 0.06  # secondes réelles par « seconde de trajet » à la vitesse ×1
 
 
@@ -256,7 +256,7 @@ class PathfindingTab(QWidget):
         self.canvas = GridCanvas(self.grid, DEFAULT_START, DEFAULT_GOAL)
         self.state = "idle"  # idle | running | paused | done
         self._gen = None
-        self._acc = 0.0
+        self.pacer = Pacer()
         self._instant = False  # vrai pendant un calcul « en direct » (sans animation ni son)
         self._optimal: Optional[int] = None
         self._scores: dict[str, tuple[bool, int, int]] = {}  # algo -> (trouvé, coût, cases explorées)
@@ -287,7 +287,7 @@ class PathfindingTab(QWidget):
         self.algo_box.addItems(list(ALGORITHMS))
         self.algo_box.setCursor(Qt.PointingHandCursor)
         self.algo_box.currentIndexChanged.connect(self._on_algo_changed)
-        self.speed_selector = SpeedSelector(default=1.0)
+        self.speed_control = SpeedControl()
 
         self.btn_run = make_button("Lancer", primary=True, tooltip="Lancer / mettre en pause (Espace)")
         self.btn_step = make_button("Pas à pas", tooltip="Avancer d'une seule case")
@@ -315,7 +315,7 @@ class PathfindingTab(QWidget):
         row.setContentsMargins(16, 12, 16, 12)
         row.setSpacing(22)
         row.addWidget(labeled("Algorithme", self.algo_box))
-        row.addWidget(labeled("Vitesse", self.speed_selector))
+        row.addWidget(labeled("Vitesse", self.speed_control))
         row.addStretch(1)
         row.addWidget(self.btn_walk)
         row.addWidget(self.btn_step)
@@ -376,7 +376,7 @@ class PathfindingTab(QWidget):
         self.timer.stop()
         self._stop_walk()
         self._gen = None
-        self._acc = 0.0
+        self.pacer.reset()
         self._optimal = None
         self.state = "idle"
         c = self.canvas
@@ -424,8 +424,9 @@ class PathfindingTab(QWidget):
         c = self.canvas
         budget = count
         exhausted = False
-        last_visit: Optional[Cell] = None
-        path_grew = False
+        reach = max(manhattan(c.start, c.goal), 1)
+        visit_pitch = 0.0  # hauteur cumulée des cases explorées pendant cette image
+        visits = path_added = 0
         while budget > 0:
             try:
                 event = next(self._gen)
@@ -439,35 +440,32 @@ class PathfindingTab(QWidget):
             if event.kind == VISIT:
                 c.visited[event.cell] = len(c.visited)
                 c.frontier.discard(event.cell)
-                last_visit = event.cell
+                visit_pitch += 1.0 - manhattan(event.cell, c.goal) / reach  # plus on approche, plus c'est aigu
+                visits += 1
             elif event.kind == PATH:
                 c.path_index[event.cell] = len(c.path)
                 c.path.append(event.cell)
                 c.path_set.add(event.cell)
-                path_grew = True
+                path_added += 1
             budget -= 1
-        self._play_exploration_sound(last_visit, path_grew)
+        self._play_exploration_sound(visits, visit_pitch, path_added)
         if exhausted:
             self._finish()
         else:
             self._sync_ui()
 
-    def _play_exploration_sound(self, last_visit: Optional[Cell], path_grew: bool) -> None:
+    def _play_exploration_sound(self, visits: int, visit_pitch: float, path_added: int) -> None:
         if self.sound is None or self._instant:
             return
         c = self.canvas
-        if path_grew:  # arpège ascendant pendant le tracé du chemin
-            reach = max(manhattan(c.start, c.goal), 1)
-            self.sound.play("bell", len(c.path) / reach)
-        elif last_visit is not None:  # plus on s'approche de l'arrivée, plus la note monte
-            reach = max(manhattan(c.start, c.goal), 1)
-            self.sound.play("soft", 1.0 - manhattan(last_visit, c.goal) / reach)
+        reach = max(manhattan(c.start, c.goal), 1)
+        if path_added:  # le tracé du chemin monte en arpège
+            self.sound.feed("path", min(1.0, len(c.path) / reach), path_added)
+        elif visits:
+            self.sound.feed("explore", visit_pitch / visits, visits)
 
     def _tick(self) -> None:
-        dt = min(self._clock.restart() / 1000.0, 0.1)
-        self._acc += BASE_RATE * self.speed_selector.value * dt
-        count = int(self._acc)
-        self._acc -= count
+        count = self.pacer.feed(self._clock.restart() / 1000.0, self.speed_control.rate)
         if count:
             self.advance(count)
 
@@ -539,7 +537,7 @@ class PathfindingTab(QWidget):
 
     def _walk_tick(self) -> None:
         dt = min(self._walk_clock.restart() / 1000.0, 0.1)
-        self._walk_advance(dt * self.speed_selector.value / WALK_UNIT)
+        self._walk_advance(dt * walk_factor(self.speed_control.value) / WALK_UNIT)
 
     def _walk_advance(self, seconds: float) -> None:
         """Fait avancer le coureur de ``seconds`` secondes de trajet (pas de temps réel)."""
@@ -575,9 +573,9 @@ class PathfindingTab(QWidget):
         if self.sound is not None and entered is not None and not arrived:
             progress = self._walk_idx / (len(path) - 1)
             if self.grid.cost(entered) > 1:  # la boue fait un bruit sourd
-                self.sound.play("pluck", 0.02)
+                self.sound.feed("mud", 0.0)
             else:
-                self.sound.play("soft", 0.25 + 0.5 * progress)
+                self.sound.feed("walk", 0.25 + 0.5 * progress)
         if arrived:
             self.walk_timer.stop()
             self.walking = False

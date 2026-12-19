@@ -54,23 +54,33 @@ def test_la_frequence_produite_est_la_bonne(freq):
 
 
 def test_les_jingles_sont_valides():
-    for notes in sound.JINGLES.values():
-        delays = [d for d, _, _ in notes]
-        assert delays == sorted(delays) and delays[0] == 0
-        assert all(timbre in sound.TIMBRES and 0 <= t <= 1 for _, timbre, t in notes)
+    for name, notes in sound.JINGLES.items():
+        delays = [d for d, _, _, _ in notes]
+        assert delays == sorted(delays) and delays[0] == 0, name
+        for _, timbre, degree, velocity in notes:
+            assert timbre in sound.TIMBRES
+            assert 0 <= degree < sound.NOTE_COUNT
+            assert 0 < velocity <= 1
 
 
 class SpyEngine(sound.SoundEngine):
-    """Moteur qui enregistre les notes au lieu de les jouer."""
+    """Moteur qui enregistre les notes au lieu de les jouer, et qui avance le temps à la main."""
 
     def __init__(self):
         super().__init__()
         self.available = True
         self.min_interval = 0.0
-        self.calls = []
+        self.calls = []  # (timbre, demi-ton)
+        self.velocities = []
 
-    def _emit(self, timbre, note):
-        self.calls.append((timbre, note))
+    def _emit(self, timbre, semitone, velocity=1.0):
+        self.calls.append((timbre, semitone))
+        self.velocities.append(velocity)
+
+    def listen(self, seconds):
+        """Fait s'écouler ``seconds`` secondes musicales (sans timer, déterministe)."""
+        for _ in range(int(seconds / 0.02)):
+            self.pump(0.02)
 
 
 @pytest.fixture(scope="module")
@@ -98,6 +108,14 @@ def test_cadence_maximale(qapp):
     for _ in range(100):
         engine.play("soft", 0.5)
     assert len(engine.calls) == 1
+
+
+def test_muet_ignore_aussi_l_activite(qapp):
+    engine = SpyEngine()
+    engine.set_muted(True)
+    engine.feed("compare", 0.5, 10)
+    engine.listen(1.0)
+    assert engine.calls == []
 
 
 def test_sans_sortie_audio_le_moteur_est_silencieux(qapp, monkeypatch):

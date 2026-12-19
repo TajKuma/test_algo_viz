@@ -6,7 +6,6 @@ from typing import Iterable, Optional, Sequence, Tuple
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from algovis.animation import SPEED_DEFAULT, SPEED_MAX, SPEED_MIN, format_rate, speed_to_rate
 from algovis.ui import theme
 
 
@@ -71,49 +71,53 @@ def fmt_seconds(value: float) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Sélecteur de vitesse
+# Curseur de vitesse
 # --------------------------------------------------------------------------- #
-class SpeedSelector(QWidget):
-    """Rangée de boutons exclusifs : ×0,5  ×1  ×2  ×5  ×10  ×100."""
+class SpeedControl(QWidget):
+    """Curseur de vitesse continu (échelle exponentielle) avec cadence affichée en direct."""
 
-    PRESETS: Tuple[float, ...] = (0.5, 1.0, 2.0, 5.0, 10.0, 100.0)
-    changed = Signal(float)
+    changed = Signal(int)
 
-    def __init__(self, default: float = 1.0) -> None:
+    def __init__(self, default: int = SPEED_DEFAULT) -> None:
         super().__init__()
         self.setObjectName("row")
-        self._value = default
-        self._buttons: dict[float, QPushButton] = {}
-        group = QButtonGroup(self)
-        group.setExclusive(True)
+        self.slider = make_slider(SPEED_MIN, SPEED_MAX, default)
+        self.slider.setMinimumWidth(170)
+        self.slider.setToolTip("Vitesse d'exécution (échelle exponentielle)")
+        self.label = QLabel()
+        self.label.setObjectName("stats")
+        self.label.setMinimumWidth(78)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
-        for preset in self.PRESETS:
-            label = "×" + f"{preset:g}".replace(".", ",")
-            button = QPushButton(label)
-            button.setObjectName("speed")
-            button.setCheckable(True)
-            button.setFocusPolicy(Qt.NoFocus)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setToolTip(f"Vitesse {label}")
-            button.clicked.connect(lambda _checked=False, p=preset: self.set_value(p))
-            group.addButton(button)
-            layout.addWidget(button)
-            self._buttons[preset] = button
-        self._buttons[default].setChecked(True)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel("🐢"))
+        layout.addWidget(self.slider)
+        layout.addWidget(QLabel("🐇"))
+        layout.addWidget(self.label)
+        self.slider.valueChanged.connect(self._on_changed)
+        self._refresh()
 
     @property
-    def value(self) -> float:
-        return self._value
+    def value(self) -> int:
+        """Cran du curseur (1..100)."""
+        return self.slider.value()
 
-    def set_value(self, value: float) -> None:
-        if value not in self._buttons:
-            raise ValueError(f"vitesse inconnue : {value}")
-        self._buttons[value].setChecked(True)
-        if value != self._value:
-            self._value = value
-            self.changed.emit(value)
+    @property
+    def rate(self) -> float:
+        """Opérations par seconde réelle."""
+        return speed_to_rate(self.value)
+
+    def set_value(self, value: int) -> None:
+        if not SPEED_MIN <= value <= SPEED_MAX:
+            raise ValueError(f"vitesse hors limites : {value}")
+        self.slider.setValue(int(value))
+
+    def _on_changed(self, value: int) -> None:
+        self._refresh()
+        self.changed.emit(value)
+
+    def _refresh(self) -> None:
+        self.label.setText(format_rate(self.rate))
 
 
 # --------------------------------------------------------------------------- #
