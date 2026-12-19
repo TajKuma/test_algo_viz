@@ -6,7 +6,7 @@ from algovis.game import levels, quiz
 from algovis.game.levels import ASTAR, BFS, DFS, DIJKSTRA, GREEDY, SPECS, WORLDS, all_levels, get_level
 from algovis.game.model import CHOOSE, MISSION, PREDICT
 from algovis.game.rules import (
-    AttemptRunner, Courier, explain, optimal_cost, optimal_plan, order_cost, par_cost, run_attempt, score_attempt,
+    Context, AttemptRunner, Courier, explain, optimal_cost, optimal_plan, order_cost, par_cost, run_attempt, score_attempt,
     simulate_energy,
 )
 from algovis.game.terrain import GameMap
@@ -47,57 +47,6 @@ def test_l_optimum_est_atteint_par_dijkstra_et_astar_jamais_battu(lv):
         assert run_attempt(lv, algo, order).cost == best
     for algo in lv.allowed:  # personne ne bat l'optimum, quel que soit l'ordre
         assert run_attempt(lv, algo).cost >= best
-
-
-def test_chaque_niveau_enseigne_ce_qu_il_annonce():
-    def cost(lid, algo):
-        return run_attempt(get_level(lid), algo).cost
-
-    assert cost("2-1", BFS) > optimal_cost(get_level("2-1"))  # BFS n'est plus optimal avec des coûts
-    assert cost("1-2", DFS) > optimal_cost(get_level("1-2"))
-    assert cost("1-3", BFS) == optimal_cost(get_level("1-3"))  # mais l'est à coûts égaux
-    lv = get_level("3-1")
-    assert run_attempt(lv, ASTAR).explored * 1.6 < run_attempt(lv, DIJKSTRA).explored
-    lv = get_level("4-2")
-    assert run_attempt(lv, BFS).hazards > 0 and run_attempt(lv, DIJKSTRA).hazards == 0
-    lv = get_level("4-3")
-    assert order_cost(lv, lv.stops) > optimal_cost(lv)  # l'ordre de visite compte
-
-
-def test_les_niveaux_a_energie_punissent_les_mauvais_choix():
-    for lid in ("1-4", "2-2", "4-4", "4-5"):
-        lv = get_level(lid)
-        assert run_attempt(lv, BFS if BFS in lv.allowed else lv.allowed[0]).stranded_at is not None or lid == "1-4"
-    lv = get_level("1-4")
-    assert run_attempt(lv, DFS).stranded_at is not None
-    assert run_attempt(lv, BFS).ok
-
-
-def test_les_etoiles_recompensent_la_qualite_pas_la_vitesse_de_calcul():
-    lv = get_level("2-3")
-    astar, dijkstra = run_attempt(lv, ASTAR), run_attempt(lv, DIJKSTRA)
-    assert astar.explored < dijkstra.explored
-    ra, rd = score_attempt(lv, astar), score_attempt(lv, dijkstra)
-    assert ra.stars == rd.stars == 3  # même qualité de solution -> mêmes étoiles
-    bfs = score_attempt(lv, run_attempt(lv, BFS))
-    assert bfs.stars < 3
-
-
-def test_seuils_d_etoiles():
-    lv = get_level("2-1")
-    opt = optimal_cost(lv)
-    assert par_cost(opt) > opt
-    result = score_attempt(lv, run_attempt(lv, DIJKSTRA))
-    assert result.stars == 3 and result.ok and result.score >= 1000
-    assert score_attempt(lv, run_attempt(lv, BFS)).stars == 0  # BFS ignore la boue : panne d'énergie
-    lv = get_level("2-3")
-    assert score_attempt(lv, run_attempt(lv, BFS)).stars in (1, 2)  # sans réserve limitée : arrive, mais pas parfait
-
-
-def test_panne_d_energie_zero_etoile():
-    lv = get_level("1-4")
-    result = score_attempt(lv, run_attempt(lv, DFS))
-    assert result.stars == 0 and not result.ok and result.score == 0
 
 
 def test_energie_les_depenses_sont_exactes():
@@ -180,8 +129,8 @@ def test_quiz_choix_coherent_avec_la_theorie():
             q = quiz.build_choose(lv)
             assert len(q.correct) == 1
             assert all(o.explanation for o in q.options)
-    assert quiz.build_choose(get_level("2-5")).correct == [DIJKSTRA]
-    assert quiz.build_choose(get_level("3-3")).correct == [ASTAR]
+    assert quiz.build_choose(get_level("2-4")).correct == [DIJKSTRA]
+    assert quiz.build_choose(get_level("3-4")).correct == [ASTAR]
 
 
 def test_quiz_prediction_chemins_distincts_et_reponse_unique():
@@ -196,3 +145,174 @@ def test_quiz_prediction_chemins_distincts_et_reponse_unique():
 
 def test_etoiles_de_quiz():
     assert [quiz.stars_for_mistakes(n) for n in range(5)] == [3, 2, 1, 1, 1]
+
+
+# --------------------------------------------------------------------------- #
+# Curriculum et barème d'étoiles
+# --------------------------------------------------------------------------- #
+def perfect_ctx(lv):
+    return Context(frozenset(lv.allowed), 0 if lv.pretest else None)
+
+
+def stars(lv, algo, ctx=None, order=None):
+    attempt = run_attempt(lv, algo, order)
+    return score_attempt(lv, attempt, ctx or perfect_ctx(lv)).stars
+
+
+def best_order(lv):
+    return optimal_plan(lv)[1] if lv.stops else None
+
+
+def test_chaque_niveau_enseigne_ce_qu_il_annonce():
+    def cost(lid, algo):
+        return run_attempt(get_level(lid), algo).cost
+
+    assert cost("2-1", BFS) > optimal_cost(get_level("2-1"))  # BFS n'est plus optimal avec des coûts
+    assert cost("1-2", DFS) > optimal_cost(get_level("1-2"))
+    assert cost("1-2", BFS) == optimal_cost(get_level("1-2"))  # mais l'est à coûts égaux
+    assert cost("1-3", GREEDY) > optimal_cost(get_level("1-3"))
+    lv = get_level("3-1")
+    assert run_attempt(lv, ASTAR).explored * 1.6 < run_attempt(lv, DIJKSTRA).explored
+    for lid in ("2-3", "4-4"):
+        lv = get_level(lid)
+        assert run_attempt(lv, BFS).hazards > 0 and run_attempt(lv, DIJKSTRA).hazards == 0
+    lv = get_level("4-2")
+    assert order_cost(lv, lv.stops) > optimal_cost(lv)  # l'ordre de visite compte
+
+
+def test_les_niveaux_a_energie_punissent_les_mauvais_choix():
+    energy_levels = [lv for lv in all_levels() if lv.energy is not None]
+    assert {lv.id for lv in energy_levels} == {"1-4", "1-5", "2-5", "3-5", "4-3", "4-4", "4-5"}
+    for lv in energy_levels:
+        order = best_order(lv)
+        bad = [a for a in lv.allowed if not run_attempt(lv, a).ok]
+        assert bad, f"{lv.id} : personne ne tombe en panne, l'énergie ne sert à rien"
+        assert any(run_attempt(lv, a, order).ok for a in lv.allowed)  # et le niveau reste jouable
+
+
+def test_les_etoiles_recompensent_la_comprehension_pas_la_vitesse_de_calcul():
+    lv = get_level("3-1")
+    astar, dijkstra = run_attempt(lv, ASTAR), run_attempt(lv, DIJKSTRA)
+    assert astar.explored < dijkstra.explored
+    assert score_attempt(lv, astar).stars == 3
+    assert score_attempt(lv, dijkstra).stars == 2  # même chemin, mais l'efficacité n'est pas comprise
+
+
+def test_les_quatre_paliers_sur_un_meme_niveau():
+    lv = get_level("1-2")
+    assert stars(lv, DFS) == 1  # arrivé, long détour : rien compris
+    assert stars(lv, BFS, Context(frozenset({BFS}), 0)) == 2  # bonne base, mais n'a pas comparé
+    assert stars(lv, BFS, Context(frozenset({BFS, DFS}), 0)) == 3
+    assert stars(lv, BFS, Context(frozenset({BFS, DFS}), 1)) == 2  # une erreur aux questions : 3e étoile perdue
+    assert stars(lv, BFS, Context(frozenset({BFS, DFS}), 2)) == 1  # deux erreurs : la base n'est pas acquise
+    # 0 étoile : il faut échouer (panne d'énergie)
+    lv = get_level("1-4")
+    assert stars(lv, DFS) == 0 and stars(lv, BFS) >= 2
+
+
+def test_une_reussite_par_chance_ne_donne_pas_trois_etoiles():
+    lv = get_level("4-3")  # ici le glouton tombe sur le chemin optimal, par hasard
+    assert run_attempt(lv, GREEDY).cost == optimal_cost(lv)
+    assert stars(lv, GREEDY, order=best_order(lv)) <= 2
+    assert stars(lv, ASTAR, order=best_order(lv)) == 3
+
+
+def test_les_questions_prealables_comptent():
+    lv = get_level("1-1")
+    attempt = run_attempt(lv, BFS)
+    assert score_attempt(lv, attempt, Context(frozenset(), 0)).stars == 3
+    assert score_attempt(lv, attempt, Context(frozenset(), 1)).stars == 2
+    assert score_attempt(lv, attempt, Context(frozenset(), 5)).stars == 1
+
+
+@pytest.mark.parametrize("lv", [lv for lv in all_levels() if lv.kind == MISSION], ids=lambda lv: lv.id)
+def test_barème_de_chaque_mission(lv):
+    assert lv.tier(3), "pas de palier 3 : impossible de distinguer comprendre de réussir"
+    assert lv.id == "1-1" or lv.tier(2)
+    ctx, order = perfect_ctx(lv), best_order(lv)
+    best = max(stars(lv, a, ctx, order) for a in lv.allowed)
+    assert best == 3, f"{lv.id} : 3 étoiles inaccessibles"
+    if len(lv.allowed) > 1:  # il existe un mauvais choix qui ne donne PAS le maximum
+        assert min(stars(lv, a, ctx, order) for a in lv.allowed) < 3
+    for c in lv.rubric:
+        assert c.text and c.tier in (2, 3)
+
+
+def test_les_bosses_reevaluent_le_monde():
+    for lv in all_levels():
+        if lv.boss:
+            assert lv.pretest, lv.id  # le boss pose des questions sur le monde
+            assert lv.kind == MISSION and lv.tier(3)
+    final = get_level("4-5")
+    assert len(final.pretest) == 4 and len(final.stops) == 3 and final.energy is not None
+    assert set(final.allowed) == set(levels.ALL5)
+    assert final.map.count("hazard") and final.map.count("mud")  # tout ce qu'on a appris est présent
+
+
+def test_les_questions_prealables_sont_valides_et_variees():
+    seen = set()
+    for lv in all_levels():
+        for q in lv.pretest:
+            assert len(q.options) == 3 and 0 <= q.correct < 3
+            assert all(why for _text, why in q.options)
+            assert q.options[q.correct][1].startswith("Exact")  # la bonne réponse est confirmée, les autres expliquées
+            seen.add(q.correct)
+    assert seen == {0, 1, 2}  # la bonne réponse n'est pas toujours au même endroit
+
+
+def test_les_noms_des_niveaux_sont_directs():
+    names = [get_level(f"1-{i}").title for i in range(1, 4)]
+    assert names == ["BFS", "DFS", "Glouton"]
+    assert get_level("3-1").title == "A*"
+    assert [lv.boss for lv in all_levels() if lv.boss] == [
+        "Le Gardien du Labyrinthe", "La Reine du Marais", "Le Sphinx des Cimes", "L'Architecte"]
+
+
+def test_pas_de_lecon_redondante_entre_mondes():
+    """Chaque niveau a une leçon et un texte propres (pas deux niveaux qui disent la même chose)."""
+    lessons = [lv.lesson for lv in all_levels()]
+    assert len(set(lessons)) == len(lessons)
+    maps = [(lv.map.rows, lv.map.cols, tuple(map(tuple, lv.map.tiles))) for lv in all_levels()]
+    assert len(set(maps)) == len(maps)
+
+
+# --------------------------------------------------------------------------- #
+# Carte du jour
+# --------------------------------------------------------------------------- #
+def test_carte_du_jour_deterministe_et_variee():
+    from datetime import date, timedelta
+    from algovis.game.daily import daily_level
+
+    d = date(2026, 12, 19)
+    a, b = daily_level(d), daily_level(d)
+    assert a is b and a.id == "daily-2026-12-19" and a.daily == "2026-12-19" and a.world == 0 and a.tag == "COLIS DU JOUR"
+    from algovis.game import daily as daily_mod
+    daily_mod._CACHE.clear()
+    again = daily_level(d)
+    assert again.map.tiles == a.map.tiles and again.map.stops == a.map.stops and again.energy == a.energy
+    days = [daily_level(d + timedelta(days=i)) for i in range(30)]
+    assert len({lv.title for lv in days}) >= 4  # plusieurs obstacles du jour
+    assert len({tuple(map(tuple, lv.map.tiles)) for lv in days}) == 30
+
+
+def test_carte_du_jour_valide_sur_trois_mois():
+    from datetime import date, timedelta
+    from algovis.game.daily import daily_level
+
+    d = date(2026, 12, 19)
+    for i in range(90):
+        lv = daily_level(d + timedelta(days=i))
+        assert optimal_cost(lv) is not None and lv.map.has_variable_costs
+        if lv.energy is not None:
+            assert lv.energy >= optimal_cost(lv)
+        stars = {a: score_attempt(lv, run_attempt(lv, a, optimal_plan(lv)[1])).stars for a in lv.allowed}
+        assert max(stars.values()) == 3, (lv.id, stars)
+        assert stars[BFS] < 3 and stars[GREEDY] < 3, (lv.id, stars)  # le choix de l'algorithme compte
+        assert len(lv.stops) <= 2
+
+
+def test_une_fausse_date_est_refusee():
+    from algovis.ui.adventure.play import resolve_level
+
+    with pytest.raises(ValueError):
+        resolve_level("daily-pas-une-date")

@@ -19,9 +19,9 @@ Regardez chaque algorithme comparer, échanger et explorer en direct, **écoutez
 - Départ **A** et arrivée **B** déplaçables par glisser-déposer
 - Générateurs de labyrinthe, de murs aléatoires et de taches de boue
 - Une fois un chemin trouvé, modifier la grille ou changer d'algorithme met le résultat à jour **instantanément**
-- **Un coureur parcourt le chemin** : 1 case = 1 seconde, une case de boue = 5 secondes. Il ralentit visiblement dans la boue et un chrono tourne en direct, ce qui rend le « coût » concret
-- Statistiques : cases explorées (et part de la grille), longueur, temps de trajet, et **efficacité** (coût optimal ÷ coût trouvé : BFS, DFS et glouton chutent sous 100 % dès qu'il y a de la boue)
-- Classement des algorithmes sur la grille courante (temps de trajet, puis cases explorées)
+- **Un coureur parcourt le chemin** (purement visuel) : il ralentit visiblement dans la boue, ce qui rend le « coût » concret
+- Statistiques : cases explorées (et part de la grille), longueur du chemin (**pas** et **coût**), et **efficacité** (coût optimal ÷ coût trouvé : BFS, DFS et glouton chutent sous 100 % dès qu'il y a de la boue)
+- Classement des algorithmes sur la grille courante (coût du chemin, puis cases explorées)
 
 **Vitesse** : curseur continu à échelle exponentielle, de 2 op/s (on suit chaque geste) à 20 000 op/s (quasi instantané), calé sur le temps réel (indépendant de la puissance de la machine et du nombre d'images par seconde). Le changement s'applique immédiatement, sans perdre ni sauter d'étape ; le pas à pas ne dépend pas de la vitesse.
 
@@ -35,9 +35,12 @@ Regardez chaque algorithme comparer, échanger et explorer en direct, **écoutez
 
 Bouton **Aventure** en haut de la fenêtre (le **Laboratoire** reste accessible séparément).
 
-- **4 mondes, 20 niveaux** : missions de pathfinding (terrains à coûts variés, énergie limitée, zones dangereuses, plusieurs étapes dont l'ordre est à choisir, labyrinthes sous contrainte), défis « choisir le bon algorithme » et défis « prédire le chemin de l'algorithme ».
-- **Étoiles** : 1 = arriver, 2 = coût à moins de 25 % de l'optimum, 3 = coût minimal. Elles récompensent la qualité de la solution, jamais la vitesse de calcul. Objectifs bonus (économiser des explorations, éviter les zones dangereuses, finir avec de l'énergie…), score et expérience.
-- **Pédagogie** : les explications de fin de mission sont calculées sur la partie réelle (coût comparé à l'optimum, cases explorées par A* contre Dijkstra, ordre de visite idéal…). Les propriétés des algorithmes ne sont pas simplifiées : BFS n'est optimal qu'à coûts uniformes, le glouton n'a aucune garantie, A* est optimal avec une heuristique admissible.
+- **4 mondes, 20 niveaux** : Vallée de l'Éveil (tutoriel : BFS, DFS, glouton, énergie), Marais de Dijkstra, Cimes de l'Heuristique (A*), Cité des Livraisons. Chaque monde se termine par un **mini-boss** qui réévalue ses leçons ; le dernier est le **boss final**. Missions de pathfinding (terrains à coûts, énergie limitée, zones dangereuses, étapes dont il faut choisir l'ordre, labyrinthes sous contrainte), défis « choisir le bon algorithme » et « prédire le chemin ».
+- **Étoiles = compréhension** : 0 = échec, 1 = arrivé sans maîtrise, 2 = bonne base, 3 = leçon comprise. Les critères (qualité du chemin, algorithme qui garantit l'optimum, exploration économe, zones dangereuses évitées, questions avant la mission…) sont visibles dans le panneau de gauche. Jamais la vitesse de calcul.
+- **Allure imposée** : chaque niveau a sa durée (6 à 10 s selon la longueur du trajet) et sa propre petite musique.
+- **Colis du jour** : un colis à livrer sur un terrain nouveau chaque jour (marais, rivière, zone toxique, chantier, forêt, labyrinthe…), identique pour tous les joueurs ce jour-là. Prime à la première livraison, bonus par étoile, série de jours consécutifs.
+- **Progression** : colis livrés et perdus, titre de livreur selon les colis livrés, pièces gagnées à chaque progrès (rejouer ne rapporte presque rien). Les pièces se dépensent dans la **boutique** pour personnaliser Volt (carrosserie, yeux, accessoire).
+- **Pédagogie** : l'écran de fin affiche une courte leçon ; les explications sont calculées sur la partie réelle (coût comparé à l'optimum, cases explorées par A* contre Dijkstra, ordre de visite idéal…). Les propriétés des algorithmes ne sont pas simplifiées : BFS n'est optimal qu'à coûts uniformes, le glouton n'a aucune garantie, A* est optimal avec une heuristique admissible.
 - **Sauvegarde** locale dans `~/.algovis/progress.json` (variable `ALGOVIS_SAVE_DIR` pour changer le dossier).
 
 ## Installation
@@ -65,11 +68,12 @@ algovis/
 ├── sound.py           # synthèse des notes + métronome + lecture (QSoundEffect)
 ├── game/              # logique du mode Aventure, sans interface
 │   ├── terrain.py, mapgen.py, levels.py   # cartes et campagne (20 niveaux validés)
+│   ├── daily.py, shop.py                  # colis du jour (par date), boutique de Volt
 │   ├── rules.py       # tentative, énergie, étoiles, coureur, explications
 │   ├── quiz.py, progress.py               # défis de savoir, progression et sauvegarde
 └── ui/                # PySide6
     ├── sorting_tab.py, pathfinding_tab.py # laboratoire
-    ├── adventure/     # carte des mondes, écran de mission, plateau, résultats
+    ├── adventure/     # carte des mondes, mission, plateau, résultats, boutique, dessin de Volt
     ├── widgets.py     # curseur de vitesse, tuiles de stats, classement
     ├── theme.py       # palette et feuille de style
     └── main_window.py

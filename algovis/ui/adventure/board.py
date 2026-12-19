@@ -6,12 +6,14 @@ import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from algovis.algorithms.pathfinding import Cell
 from algovis.game.model import Level
+from algovis.game.shop import Skin
 from algovis.game.terrain import TERRAINS
+from algovis.ui.adventure.volt import DEFAULT_SKIN, draw_volt
 
 BG = QColor("#0b0e17")
 VISITED = QColor("#22d3ee")
@@ -34,6 +36,9 @@ class Board(QWidget):
         self.explored = 0
         self.path: List[Cell] = []
         self.runner: Optional[Tuple[float, float]] = None
+        self.runner_dir = 1.0  # sens de marche horizontal (le robot regarde de ce côté)
+        self.runner_state = "run"  # run | arrived | stranded
+        self.skin: Skin = DEFAULT_SKIN
         self.order: List[Cell] = []  # étapes déjà choisies par le joueur
         self.overlays: List[Tuple[List[Cell], str, str]] = []  # (chemin, couleur, lettre)
         self.trail: List[Cell] = []
@@ -53,6 +58,7 @@ class Board(QWidget):
     def clear_run(self) -> None:
         self.visited, self.frontier, self.explored = {}, set(), 0
         self.path, self.trail, self.runner = [], [], None
+        self.runner_dir, self.runner_state = 1.0, "run"
         self.update()
 
     # -------------------------------------------------------------- géométrie
@@ -220,15 +226,5 @@ class Board(QWidget):
                 painter.drawText(QRectF(p.x() - size / 2, p.y() - size / 2, size, size), Qt.AlignCenter, letter)
 
     def _paint_runner(self, painter: QPainter, size: float) -> None:
-        p = self.cell_center(self.runner)
-        halo = QRadialGradient(p, size)
-        halo.setColorAt(0, QColor(255, 255, 255, 160))
-        halo.setColorAt(1, QColor(255, 255, 255, 0))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(halo)
-        painter.drawEllipse(p, size, size)
-        painter.setBrush(QColor("#ffffff"))
-        painter.drawRoundedRect(QRectF(p.x() - size * 0.3, p.y() - size * 0.3, size * 0.6, size * 0.6), size * 0.14, size * 0.14)
-        painter.setBrush(QColor("#7c5cff"))
-        painter.drawEllipse(QPointF(p.x() - size * 0.1, p.y() - size * 0.05), size * 0.07, size * 0.07)
-        painter.drawEllipse(QPointF(p.x() + size * 0.1, p.y() - size * 0.05), size * 0.07, size * 0.07)
+        """Volt, avec l'apparence choisie dans la boutique (un peu plus grand que sa case pour rester lisible)."""
+        draw_volt(painter, self.cell_center(self.runner), size * 1.5, self.skin, self.runner_dir, self.runner_state, self.pulse)

@@ -130,6 +130,8 @@ def maze(rng: random.Random, m: GameMap, braid: float = 0.08) -> None:
 
 def free_in_maze(rng: random.Random, m: GameMap, count: int) -> List[Cell]:
     """Cases de couloir réparties dans le labyrinthe, loin du départ et de l'arrivée."""
+    if count <= 0:
+        return []
     cells = [
         (r, c)
         for r in range(1, m.rows - 1)
