@@ -23,12 +23,22 @@ Regardez chaque algorithme comparer, échanger et explorer en direct, **écoutez
 - Statistiques : cases explorées (et part de la grille), longueur, temps de trajet, et **efficacité** (coût optimal ÷ coût trouvé : BFS, DFS et glouton chutent sous 100 % dès qu'il y a de la boue)
 - Classement des algorithmes sur la grille courante (temps de trajet, puis cases explorées)
 
-**Vitesse** : ×0,5 · ×1 · ×2 · ×5 · ×10 · ×100, calée sur le temps réel (indépendante de la puissance de la machine).
+**Vitesse** : curseur continu à échelle exponentielle, de 2 op/s (on suit chaque geste) à 20 000 op/s (quasi instantané), calé sur le temps réel (indépendant de la puissance de la machine et du nombre d'images par seconde). Le changement s'applique immédiatement, sans perdre ni sauter d'étape ; le pas à pas ne dépend pas de la vitesse.
 
 **Sons** : chaque opération joue une petite note, dans une gamme pentatonique pour que ça reste mélodieux même à ×100.
 - Tri : la hauteur suit la valeur des barres comparées (grave = petite, aiguë = grande), un timbre plus mordant pour les échanges
 - Pathfinding : la note monte à mesure que l'exploration se rapproche de l'arrivée, arpège pendant le tracé du chemin, bruit sourd dans la boue, jingle à l'arrivée (ou petite mélodie triste si aucun chemin n'existe)
+- **Son musical** : la mélodie suit la gamme de la mineur sur une grille d'accords (Am - F - C - G), avance par petits intervalles vers la hauteur visée (valeur des barres en tri, proximité de l'arrivée en pathfinding), avec une basse à chaque mesure et des jingles pour les événements importants. Le rythme est fixé par un métronome indépendant de la vitesse de visualisation : à ×100, il n'y a pas plus de notes qu'à ×1.
 - Bouton **Son** et volume en haut à droite, touche `M` pour couper. Les notes sont synthétisées à la volée : aucun fichier audio à distribuer. Sans sortie audio, l'application reste simplement silencieuse (variable `ALGOVIS_NO_SOUND=1` pour forcer le silence)
+
+## Mode Aventure
+
+Bouton **Aventure** en haut de la fenêtre (le **Laboratoire** reste accessible séparément).
+
+- **4 mondes, 20 niveaux** : missions de pathfinding (terrains à coûts variés, énergie limitée, zones dangereuses, plusieurs étapes dont l'ordre est à choisir, labyrinthes sous contrainte), défis « choisir le bon algorithme » et défis « prédire le chemin de l'algorithme ».
+- **Étoiles** : 1 = arriver, 2 = coût à moins de 25 % de l'optimum, 3 = coût minimal. Elles récompensent la qualité de la solution, jamais la vitesse de calcul. Objectifs bonus (économiser des explorations, éviter les zones dangereuses, finir avec de l'énergie…), score et expérience.
+- **Pédagogie** : les explications de fin de mission sont calculées sur la partie réelle (coût comparé à l'optimum, cases explorées par A* contre Dijkstra, ordre de visite idéal…). Les propriétés des algorithmes ne sont pas simplifiées : BFS n'est optimal qu'à coûts uniformes, le glouton n'a aucune garantie, A* est optimal avec une heuristique admissible.
+- **Sauvegarde** locale dans `~/.algovis/progress.json` (variable `ALGOVIS_SAVE_DIR` pour changer le dossier).
 
 ## Installation
 
@@ -50,17 +60,23 @@ algovis/
 ├── algorithms/        # logique pure, sans interface : testable seule
 │   ├── sorting.py       # chaque tri est un générateur de Step
 │   └── pathfinding.py   # chaque recherche est un générateur d'Event
-├── sound.py           # synthèse des notes + lecture (QSoundEffect)
+├── animation.py       # moteur de cadence : curseur -> opérations/s, Pacer (Python pur)
+├── music.py           # composition : gamme, accords, mélodie (Python pur)
+├── sound.py           # synthèse des notes + métronome + lecture (QSoundEffect)
+├── game/              # logique du mode Aventure, sans interface
+│   ├── terrain.py, mapgen.py, levels.py   # cartes et campagne (20 niveaux validés)
+│   ├── rules.py       # tentative, énergie, étoiles, coureur, explications
+│   ├── quiz.py, progress.py               # défis de savoir, progression et sauvegarde
 └── ui/                # PySide6
-    ├── sorting_tab.py
-    ├── pathfinding_tab.py
-    ├── widgets.py       # sélecteur de vitesse, tuiles de stats, classement
-    ├── theme.py         # palette et feuille de style
+    ├── sorting_tab.py, pathfinding_tab.py # laboratoire
+    ├── adventure/     # carte des mondes, écran de mission, plateau, résultats
+    ├── widgets.py     # curseur de vitesse, tuiles de stats, classement
+    ├── theme.py       # palette et feuille de style
     └── main_window.py
 ```
 
 Le principe clé : **chaque algorithme est un générateur Python** qui émet une étape à chaque opération élémentaire (`yield Step(COMPARE, i, j)`).
-L'interface consomme simplement ce générateur au rythme voulu, ce qui donne gratuitement la pause, le pas à pas et les presets de vitesse, sans mélanger algorithme et affichage. Les sons se branchent au même endroit : la dernière étape consommée à chaque image décide de la note.
+L'interface consomme simplement ce générateur au rythme voulu, ce qui donne gratuitement la pause, le pas à pas et le réglage de vitesse, sans mélanger algorithme et affichage. Les sons se branchent au même endroit : les opérations de chaque image sont signalées au compositeur, qui décide des notes au rythme de son propre métronome.
 
 ### Ajouter un algorithme
 

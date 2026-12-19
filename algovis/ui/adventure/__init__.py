@@ -1,0 +1,1 @@
+"""Interface du mode Aventure."""

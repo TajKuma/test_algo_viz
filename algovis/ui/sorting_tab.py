@@ -17,11 +17,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from algovis.animation import Pacer
 from algovis.algorithms.sorting import ALGORITHMS, COMPARE, PIVOT, SORTED, SWAP, WRITE
 from algovis.sound import SoundEngine
 from algovis.ui import theme
 from algovis.ui.widgets import (
-    SpeedSelector,
+    SpeedControl,
     StatTile,
     fmt_int,
     labeled,
@@ -32,7 +33,6 @@ from algovis.ui.widgets import (
     stats_row,
 )
 
-BASE_RATE = 60.0  # opérations par seconde à la vitesse ×1
 SWEEP_INTERVAL_MS = 12  # balayage final
 
 
@@ -95,7 +95,7 @@ class SortingTab(QWidget):
         self._initial: list[int] = []
         self._running = False
         self._finished = False
-        self._acc = 0.0
+        self.pacer = Pacer()
         self._comparisons = self._swaps = self._writes = 0
         self._scores: dict[str, int] = {}  # algorithme -> opérations, sur le tableau courant
         self._sweep_pos = 0
@@ -126,7 +126,7 @@ class SortingTab(QWidget):
         self.size_label.setObjectName("stats")
         self.size_slider.valueChanged.connect(self._on_size_changed)
 
-        self.speed_selector = SpeedSelector(default=1.0)
+        self.speed_control = SpeedControl()
 
         self.btn_run = make_button("Lancer", primary=True, tooltip="Lancer / mettre en pause (Espace)")
         self.btn_step = make_button("Pas à pas", tooltip="Avancer d'une seule opération")
@@ -152,7 +152,7 @@ class SortingTab(QWidget):
         top.setSpacing(22)
         top.addWidget(labeled("Algorithme", self.algo_box))
         top.addWidget(labeled("Taille du tableau", size_box))
-        top.addWidget(labeled("Vitesse", self.speed_selector))
+        top.addWidget(labeled("Vitesse", self.speed_control))
         top.addStretch(1)
         bottom = QHBoxLayout()
         bottom.setSpacing(10)
@@ -208,7 +208,7 @@ class SortingTab(QWidget):
         self.sweep_timer.stop()
         self._gen = None
         self._finished = False
-        self._acc = 0.0
+        self.pacer.reset()
         self._comparisons = self._swaps = self._writes = 0
         self.canvas.values = list(self._initial)
         self.canvas.highlight = {}
@@ -249,21 +249,30 @@ class SortingTab(QWidget):
             return
         self._ensure_generator()
         last = None
+        pitch_sum = 0.0  # hauteur cumulée des opérations de cette image (pour la musique)
+        heard = swaps = 0
+        values = self.canvas.values
+        n = len(values)
+        exhausted = False
         for _ in range(count):
             try:
                 step = next(self._gen)
             except StopIteration:
-                self._finish()
-                return
-            if step.kind == COMPARE:
-                self._comparisons += 1
+                exhausted = True
+                break
+            if step.kind in (COMPARE, SWAP, WRITE):
+                if step.kind == COMPARE:
+                    self._comparisons += 1
+                elif step.kind == SWAP:
+                    self._swaps += 1
+                else:
+                    self._writes += 1
                 last = step
-            elif step.kind == SWAP:
-                self._swaps += 1
-                last = step
-            elif step.kind == WRITE:
-                self._writes += 1
-                last = step
+                if self.sound is not None:
+                    other = values[step.j] if step.j >= 0 else values[step.i]
+                    pitch_sum += (values[step.i] + other) / 2 / n
+                    heard += 1
+                    swaps += step.kind != COMPARE
             elif step.kind == PIVOT:
                 self.canvas.pivot = step.i
             elif step.kind == SORTED:
@@ -273,25 +282,17 @@ class SortingTab(QWidget):
             self.canvas.highlight[last.i] = last.kind
             if last.j >= 0:
                 self.canvas.highlight[last.j] = last.kind
-            self._play_note(last)
+            if heard:
+                # La hauteur suit la valeur des barres touchées : grave = petite, aiguë = grande.
+                self.sound.feed("swap" if swaps * 2 > heard else "compare", pitch_sum / heard, heard)
+        if exhausted:  # le son du dernier paquet d'opérations est déjà parti
+            self._finish()
+            return
         self._update_stats()
         self.canvas.update()
 
-    def _play_note(self, step) -> None:
-        """La hauteur de la note suit la valeur des barres touchées : grave = petit, aigu = grand."""
-        if self.sound is None:
-            return
-        values = self.canvas.values
-        a = values[step.i]
-        b = values[step.j] if step.j >= 0 else a
-        timbre = "pluck" if step.kind in (SWAP, WRITE) else "soft"
-        self.sound.play(timbre, (a + b) / 2 / len(values))
-
     def _tick(self) -> None:
-        dt = min(self._clock.restart() / 1000.0, 0.1)  # temps réel écoulé, plafonné après une mise en veille
-        self._acc += BASE_RATE * self.speed_selector.value * dt
-        count = int(self._acc)
-        self._acc -= count
+        count = self.pacer.feed(self._clock.restart() / 1000.0, self.speed_control.rate)
         if count:
             self.advance(count)
 
@@ -317,7 +318,7 @@ class SortingTab(QWidget):
         self.canvas.sorted_idx.update(range(self._sweep_pos, end))
         self._sweep_pos = end
         if self.sound is not None and end:
-            self.sound.play("soft", values[end - 1] / n)
+            self.sound.play("bell", values[end - 1] / n)
         if end >= n:
             self.sweep_timer.stop()
             if self.sound is not None:

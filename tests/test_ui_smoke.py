@@ -93,7 +93,7 @@ def test_rendu_sans_erreur(window):
 # Vitesse, statistiques, coureur, classement, sons
 # --------------------------------------------------------------------------- #
 from algovis.algorithms.pathfinding import MUD_COST, path_cost  # noqa: E402
-from algovis.ui.widgets import SpeedSelector  # noqa: E402
+from algovis.animation import RATE_MAX, RATE_MIN, SPEED_DEFAULT, SPEED_MAX, SPEED_MIN  # noqa: E402
 from tests.test_sound import SpyEngine  # noqa: E402
 
 
@@ -106,38 +106,92 @@ def spy_window(app):
     win.close()
 
 
-def test_presets_de_vitesse(window):
-    selector = window.sorting_tab.speed_selector
-    assert selector.PRESETS == (0.5, 1.0, 2.0, 5.0, 10.0, 100.0)
-    assert selector.value == 1.0
+def test_curseur_de_vitesse(window):
+    control = window.sorting_tab.speed_control
+    assert (control.slider.minimum(), control.slider.maximum()) == (SPEED_MIN, SPEED_MAX)
     seen = []
-    selector.changed.connect(seen.append)
-    selector.set_value(100.0)
-    assert selector.value == 100.0 and seen == [100.0]
+    control.changed.connect(seen.append)
+    control.set_value(100)
+    assert control.value == 100 and seen == [100]
+    assert control.rate == pytest.approx(RATE_MAX)
+    assert "k op/s" in control.label.text()  # l'affichage suit le curseur
+    control.set_value(1)
+    assert control.rate == pytest.approx(RATE_MIN)
     with pytest.raises(ValueError):
-        selector.set_value(3.0)
+        control.set_value(101)
+    control.set_value(SPEED_DEFAULT)
 
 
-def test_un_seul_preset_actif_a_la_fois(app):
-    selector = SpeedSelector()
-    selector.set_value(5.0)
-    checked = [v for v, b in selector._buttons.items() if b.isChecked()]
-    assert checked == [5.0]
+def test_les_deux_onglets_ont_la_meme_echelle(window):
+    a, b = window.sorting_tab.speed_control, window.pathfinding_tab.speed_control
+    for level in (1, 30, 55, 100):
+        a.set_value(level)
+        b.set_value(level)
+        assert a.rate == b.rate
+    a.set_value(SPEED_DEFAULT)
+    b.set_value(SPEED_DEFAULT)
 
 
 def test_la_vitesse_regle_le_nombre_d_operations_par_tick(window):
+    """Banc d'essai réel : on laisse tourner le vrai QTimer et on compte les opérations."""
     tab = window.sorting_tab
     counts = {}
-    for speed in (1.0, 100.0):
+    for level in (SPEED_MIN, SPEED_MAX):
         tab.restore()
-        tab.speed_selector.set_value(speed)
-        tab._clock.restart()
-        QTest.qWait(40)  # ~40 ms de temps réel
+        tab.speed_control.set_value(level)
         tab.toggle()
-        QTest.qWait(80)
+        QTest.qWait(250)
         tab.pause()
-        counts[speed] = tab._comparisons + tab._swaps
-    assert counts[100.0] > 10 * max(counts[1.0], 1)
+        counts[level] = tab._comparisons + tab._swaps
+    tab.speed_control.set_value(SPEED_DEFAULT)
+    assert counts[SPEED_MAX] > 200 * max(counts[SPEED_MIN], 1)
+
+
+def test_le_changement_de_vitesse_s_applique_en_cours_d_execution(window):
+    tab = window.sorting_tab
+    tab.restore()
+    tab.speed_control.set_value(SPEED_MIN)
+    tab.toggle()
+    QTest.qWait(120)
+    slow = tab._comparisons + tab._swaps
+    tab.speed_control.set_value(SPEED_MAX)  # sans relancer
+    QTest.qWait(120)
+    tab.pause()
+    fast = tab._comparisons + tab._swaps - slow
+    tab.speed_control.set_value(SPEED_DEFAULT)
+    assert fast > 20 * max(slow, 1)
+
+
+def test_le_pas_a_pas_ignore_la_vitesse(window):
+    for tab in (window.sorting_tab, window.pathfinding_tab):
+        for level in (SPEED_MIN, SPEED_MAX):
+            tab.speed_control.set_value(level)
+            tab.reset_search() if hasattr(tab, "reset_search") else tab.restore()
+            tab.step_once()
+            tab.step_once()
+        tab.speed_control.set_value(SPEED_DEFAULT)
+    sorting = window.sorting_tab
+    sorting.restore()
+    sorting.speed_control.set_value(SPEED_MAX)
+    sorting.step_once()
+    assert sorting._comparisons + sorting._swaps == 1  # exactement une opération, quelle que soit la vitesse
+    sorting.speed_control.set_value(SPEED_DEFAULT)
+
+
+def test_aucune_etape_perdue_a_haute_vitesse(window):
+    """À ×max, l'exécution par paquets doit donner exactement le même tableau qu'étape par étape."""
+    tab = window.sorting_tab
+    tab.restore()
+    tab.advance(10**7)
+    batch_total = tab._comparisons + tab._swaps + tab._writes
+    tab.restore()
+    n = 0
+    while not tab._finished:
+        tab.advance(1)
+        n += 1
+        assert n < 10**6
+    assert tab._comparisons + tab._swaps + tab._writes == batch_total
+    assert tab.canvas.values == sorted(tab.canvas.values)
 
 
 def test_tuiles_du_tri(window):
@@ -246,25 +300,49 @@ def test_le_son_suit_l_exploration(spy_window):
     tab = window.pathfinding_tab
     tab.clear_all()
     tab.run_instant()
+    spy.listen(1.0)
     assert spy.calls == []  # le mode « en direct » est silencieux
     tab.reset_search()
     tab.toggle()
     tab.advance(30)
-    assert spy.calls and all(timbre == "soft" for timbre, _ in spy.calls)
+    spy.listen(1.0)
+    melody = [timbre for timbre, _ in spy.calls if timbre != "pad"]
+    assert melody and set(melody) <= {"soft"}
 
 
 def test_le_son_du_tri_suit_la_valeur_des_barres(spy_window):
     window, spy = spy_window
     tab = window.sorting_tab
-    tab.canvas.values = list(range(1, 11))
-    tab._initial = list(tab.canvas.values)
-    tab.restore()
-    tab.advance(1)  # première comparaison : barres de valeur 1 et 2 (graves)
-    low = spy.calls[-1][1]
-    tab.canvas.values = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
-    tab._gen = None
-    tab.advance(1)  # barres de valeur 10 et 9 (aiguës)
-    assert spy.calls[-1][1] > low
+
+    def mean_semitone(values):
+        tab.canvas.values = list(values)
+        tab._initial = list(values)
+        tab.restore()
+        spy.calls.clear()
+        tab.advance(30)
+        spy.listen(2.0)
+        notes = [s for t, s in spy.calls if t in ("soft", "pluck")]
+        return sum(notes) / len(notes)
+
+    small = mean_semitone(range(1, 11))  # barres de valeur 1, 2... (graves)
+    spy.composer.reset()
+    large = mean_semitone(range(10, 0, -1))  # première comparaison : 10 et 9 (aiguës)
+    assert large > small
+
+
+def test_la_cadence_sonore_ne_depend_pas_de_la_vitesse(spy_window):
+    window, spy = spy_window
+    tab = window.sorting_tab
+    counts = {}
+    for ops in (3, 3000):
+        spy.calls.clear()
+        spy.composer.reset()
+        tab.restore()
+        for _ in range(20):  # 20 images d'animation
+            tab.advance(ops)
+        spy.listen(3.0)
+        counts[ops] = len(spy.calls)
+    assert counts[3000] <= 3 * max(counts[3], 1)
 
 
 def test_arrivee_et_echec_declenchent_un_jingle(spy_window):

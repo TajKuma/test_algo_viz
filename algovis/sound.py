@@ -1,13 +1,18 @@
-"""Effets sonores : de petites notes synthétisées, jouées à chaque opération.
+"""Moteur sonore : synthèse des notes, métronome et lecture.
 
 Les notes sont générées en mémoire (aucun fichier audio à distribuer), écrites
-dans un dossier temporaire au format WAV, puis jouées avec ``QSoundEffect``.
-Toutes les notes appartiennent à une gamme pentatonique : quelle que soit la
-cadence, ça reste mélodieux au lieu de devenir une bouillie de fréquences.
+dans un dossier temporaire au format WAV puis jouées avec ``QSoundEffect``.
 
-La synthèse (``make_tone``, ``note_freq``...) est du Python pur et se teste
-sans carte son. Si Qt ne trouve aucune sortie audio, le moteur devient
-silencieux sans jamais lever d'erreur.
+La musique elle-même est décidée par :mod:`algovis.music`. Ici, on s'occupe de :
+
+* la synthèse (``make_tone``) : Python pur, testable sans carte son ;
+* le **métronome** : un ``QTimer`` léger qui ne tourne que lorsque quelque chose
+  se passe, et demande une double-croche au compositeur à cadence fixe, quelle que
+  soit la vitesse de visualisation ;
+* la lecture, avec volume, sourdine et un petit nombre de voix par note.
+
+Si Qt ne trouve aucune sortie audio, le moteur devient silencieux sans jamais
+lever d'erreur.
 """
 
 from __future__ import annotations
@@ -25,47 +30,63 @@ from typing import Dict, List, Tuple
 
 from PySide6.QtCore import QObject, QTimer, QUrl
 
+from algovis import music
+from algovis.animation import Pacer
+from algovis.music import NOTE_COUNT, Composer, Note, pitch_to_index, scale_freq, scale_semitone
+
 try:  # QtMultimedia est fourni avec la roue « PySide6 » complète
     from PySide6.QtMultimedia import QMediaDevices, QSoundEffect
 except ImportError:  # pragma: no cover - installation partielle
     QMediaDevices = QSoundEffect = None
 
 SAMPLE_RATE = 22050
-SCALE = (0, 2, 4, 7, 9)  # gamme pentatonique majeure (demi-tons)
-OCTAVES = 3  # de ~200 Hz à ~1 600 Hz : les aigus restent supportables en rafale
-BASE_FREQ = 196.0  # sol grave
-NOTE_COUNT = len(SCALE) * OCTAVES + 1
 
-# timbre -> (partiels (rapport de fréquence, amplitude), durée en s, vitesse d'extinction, gain)
-TIMBRES: Dict[str, Tuple[Tuple[Tuple[float, float], ...], float, float, float]] = {
-    "soft": (((1.0, 1.0), (2.0, 0.22)), 0.09, 28.0, 0.80),  # comparaison : doux
-    "pluck": (((1.0, 1.0), (2.0, 0.5), (3.0, 0.3), (4.0, 0.15)), 0.11, 26.0, 0.70),  # échange : plus mordant
-    "bell": (((1.0, 1.0), (2.01, 0.35), (3.98, 0.15)), 0.40, 8.0, 0.85),  # réussite : cloche
+# timbre -> (partiels (rapport de fréquence, amplitude), durée en s, extinction, gain, attaque en s)
+# Les partiels très proches (1,0 et 1,004) créent un léger « chorus » synthétique.
+TIMBRES: Dict[str, Tuple[Tuple[Tuple[float, float], ...], float, float, float, float]] = {
+    "soft": (((1.0, 1.0), (1.004, 0.7), (2.0, 0.12)), 0.34, 9.0, 0.60, 0.006),  # mélodie douce
+    "pluck": (((1.0, 1.0), (1.003, 0.5), (2.0, 0.42), (3.0, 0.18)), 0.22, 16.0, 0.62, 0.003),  # échange
+    "bell": (((1.0, 1.0), (2.01, 0.35), (3.98, 0.15), (5.99, 0.06)), 0.70, 5.5, 0.62, 0.003),  # réussite
+    "pad": (((1.0, 1.0), (1.005, 0.8), (0.5, 0.4)), 1.10, 2.2, 0.55, 0.08),  # basse tenue
+    "thud": (((1.0, 1.0), (0.5, 0.6), (2.0, 0.1)), 0.18, 20.0, 0.80, 0.003),  # boue, erreur
 }
 
-# Petites mélodies : (délai en ms, timbre, hauteur entre 0 et 1)
-JINGLES: Dict[str, List[Tuple[int, str, float]]] = {
-    "win": [(0, "bell", 0.30), (95, "bell", 0.50), (190, "bell", 0.70), (320, "bell", 1.00)],
-    "fail": [(0, "pluck", 0.35), (170, "pluck", 0.15)],
+# Petites mélodies : (délai en ms, timbre, degré de la gamme, intensité)
+# Gamme de la mineur : degré 0 = la3, 7 = la4, 14 = la5.
+JINGLES: Dict[str, List[Tuple[int, str, int, float]]] = {
+    # Résolution : arpège ascendant de la mineur qui retombe sur la tonique.
+    "win": [(0, "bell", 2, 0.7), (110, "bell", 4, 0.7), (220, "bell", 7, 0.8), (340, "bell", 9, 0.8),
+            (470, "bell", 11, 0.85), (640, "bell", 14, 1.0), (640, "pad", 0, 0.6)],
+    "fail": [(0, "pluck", 11, 0.6), (170, "pluck", 9, 0.55), (340, "pluck", 7, 0.5), (520, "thud", 0, 0.7)],
+    "check": [(0, "bell", 7, 0.7), (110, "bell", 11, 0.8)],  # étape intermédiaire atteinte
+    "unlock": [(0, "bell", 4, 0.6), (90, "bell", 7, 0.7), (180, "bell", 11, 0.8)],
+    "star": [(0, "bell", 11, 0.8), (0, "bell", 14, 0.5)],
+    "click": [(0, "soft", 9, 0.4)],
+    "error": [(0, "thud", 0, 0.8), (90, "thud", 0, 0.6)],
+    # Fanfare de fin de niveau : accord de la mineur étalé puis posé.
+    "victory": [(0, "bell", 7, 0.8), (120, "bell", 9, 0.8), (240, "bell", 11, 0.85), (360, "bell", 14, 0.95),
+                (520, "bell", 7, 0.7), (520, "bell", 11, 0.7), (520, "bell", 14, 0.8), (520, "pad", 0, 0.6)],
 }
+
+NOTE_COUNT = music.NOTE_COUNT
 
 
 def note_index(t: float) -> int:
-    """Convertit une hauteur normalisée (0 = grave, 1 = aigu) en numéro de note."""
-    return round(max(0.0, min(1.0, t)) * (NOTE_COUNT - 1))
+    """Convertit une hauteur normalisée (0 = grave, 1 = aigu) en degré de la gamme."""
+    return pitch_to_index(t)
 
 
 def note_freq(index: int) -> float:
-    octave, degree = divmod(index, len(SCALE))
-    return BASE_FREQ * 2 ** ((12 * octave + SCALE[degree]) / 12)
+    """Fréquence du degré ``index`` de la gamme (la mineur, à partir de la3)."""
+    return scale_freq(index)
 
 
 def make_tone(freq: float, timbre: str = "soft") -> bytes:
     """Un fichier WAV (mono, 16 bits) contenant une note courte, sans clic ni saturation."""
-    partials, duration, decay, gain = TIMBRES[timbre]
+    partials, duration, decay, gain, attack_s = TIMBRES[timbre]
     count = int(SAMPLE_RATE * duration)
-    attack = int(SAMPLE_RATE * 0.004)
-    release = int(SAMPLE_RATE * 0.012)
+    attack = max(1, int(SAMPLE_RATE * attack_s))
+    release = int(SAMPLE_RATE * 0.015)
     norm = sum(amp for _, amp in partials)
     samples = array("h")
     for n in range(count):
@@ -97,78 +118,136 @@ def audio_available() -> bool:
 
 
 class SoundEngine(QObject):
-    """Joue les notes ; à créer une fois que la ``QApplication`` existe."""
+    """Joue la musique ; à créer une fois que la ``QApplication`` existe.
+
+    API pour les onglets :
+
+    * :meth:`feed` : « l'algorithme vient d'effectuer N opérations visant telle hauteur » ;
+    * :meth:`jingle` : une courte mélodie pour un événement important ;
+    * :meth:`play` : une note immédiate (retour d'interface).
+    """
 
     VOICES = 2  # deux instances par note pour laisser les queues de notes se chevaucher
+    TICK_MS = 20
+    SLEEP_AFTER = 3.0  # secondes sans activité avant d'arrêter le métronome
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.available = audio_available()
         self.muted = False
         self.volume = 0.5
-        self.min_interval = 0.02  # au plus ~50 notes par seconde
+        self.min_interval = 0.02  # pour play() : au plus ~50 notes par seconde
+        self.composer = Composer()
+        self._pacer = Pacer()
         self._last_play = 0.0
+        self._last_tick = time.monotonic()
         self._voice = 0
         self._effects: Dict[Tuple[str, int, int], "QSoundEffect"] = {}
         self._dir = ""
+        self._warm: List[Tuple[str, int]] = []
+        self.timer = QTimer(self)
+        self.timer.setInterval(self.TICK_MS)
+        self.timer.timeout.connect(self._on_timer)
         if self.available:
             self._dir = tempfile.mkdtemp(prefix="algovis-")
             atexit.register(shutil.rmtree, self._dir, ignore_errors=True)
-            QTimer.singleShot(0, self._prewarm)  # charge les notes sans ralentir l'ouverture
+            QTimer.singleShot(0, self._start_prewarm)
 
     # ------------------------------------------------------------ réglages
     def set_muted(self, muted: bool) -> None:
         self.muted = muted
+        if muted:
+            self.composer.reset()
+            self.timer.stop()
 
     def set_volume(self, volume: float) -> None:
         self.volume = max(0.0, min(1.0, volume))
 
+    def set_key(self, semitones: int) -> None:
+        """Transpose toute la musique (utilisé pour donner une couleur à chaque monde)."""
+        self.composer.key = semitones
+
+    # ------------------------------------------------------- activité -> notes
+    def feed(self, kind: str, pitch: float, weight: int = 1) -> None:
+        """Signale de l'activité (coût O(1), appelable à chaque image quelle que soit la vitesse)."""
+        if self.muted or not self.available:
+            return
+        self.composer.feed(kind, pitch, weight)
+        if not self.timer.isActive():
+            self._last_tick = time.monotonic()
+            self.timer.start()
+
+    def pump(self, dt: float) -> None:
+        """Avance le temps musical de ``dt`` secondes (appelé par le timer ; direct dans les tests)."""
+        for _ in range(self._pacer.feed(dt, music.STEP_RATE)):
+            for note in self.composer.tick():
+                self._emit(note.timbre, note.semitone, note.velocity)
+
+    def _on_timer(self) -> None:
+        now = time.monotonic()
+        dt = now - self._last_tick
+        self._last_tick = now
+        self.pump(dt)
+        if self.composer.idle:
+            self.timer.stop()
+
     # --------------------------------------------------------------- lecture
     def play(self, timbre: str, t: float) -> None:
-        """Joue une note de hauteur ``t`` (0 à 1), en respectant la cadence maximale."""
+        """Joue tout de suite une note de hauteur ``t`` (0 à 1), en respectant la cadence maximale."""
         if self.muted or not self.available:
             return
         now = time.monotonic()
         if now - self._last_play < self.min_interval:
             return
         self._last_play = now
-        self._emit(timbre, note_index(t))
+        self._emit(timbre, scale_semitone(note_index(t), self.composer.key), 0.8)
 
     def jingle(self, name: str) -> None:
-        """Joue une courte mélodie (``win``, ``fail``)."""
+        """Joue une courte mélodie (``win``, ``fail``, ``check``, ``victory``...)."""
         if self.muted or not self.available:
             return
-        for delay, timbre, t in JINGLES[name]:
+        key = self.composer.key
+        for delay, timbre, degree, velocity in JINGLES[name]:
+            semitone = scale_semitone(degree, key)
             if delay == 0:
-                self._emit(timbre, note_index(t))
+                self._emit(timbre, semitone, velocity)
             else:
-                QTimer.singleShot(delay, lambda k=timbre, n=note_index(t): self._emit_if_audible(k, n))
+                QTimer.singleShot(delay, lambda k=timbre, s=semitone, v=velocity: self._emit_if_audible(k, s, v))
 
-    def _emit_if_audible(self, timbre: str, note: int) -> None:
+    def _emit_if_audible(self, timbre: str, semitone: int, velocity: float) -> None:
         if not self.muted:
-            self._emit(timbre, note)
+            self._emit(timbre, semitone, velocity)
 
-    def _emit(self, timbre: str, note: int) -> None:
+    def _emit(self, timbre: str, semitone: int, velocity: float = 1.0) -> None:
         self._voice = (self._voice + 1) % self.VOICES
-        effect = self._effect(timbre, note, self._voice)
-        effect.setVolume(self.volume)
+        effect = self._effect(timbre, semitone, self._voice)
+        effect.setVolume(max(0.0, min(1.0, self.volume * velocity)))
         effect.play()
 
     # ----------------------------------------------------------- ressources
-    def _effect(self, timbre: str, note: int, voice: int) -> "QSoundEffect":
-        key = (timbre, note, voice)
+    def _effect(self, timbre: str, semitone: int, voice: int) -> "QSoundEffect":
+        key = (timbre, semitone, voice)
         effect = self._effects.get(key)
         if effect is None:
-            path = os.path.join(self._dir, f"{timbre}_{note}.wav")
+            path = os.path.join(self._dir, f"{timbre}_{semitone}.wav")
             if not os.path.exists(path):
                 with open(path, "wb") as handle:
-                    handle.write(make_tone(note_freq(note), timbre))
+                    handle.write(make_tone(music.semitone_freq(semitone), timbre))
             effect = QSoundEffect(self)
             effect.setSource(QUrl.fromLocalFile(path))
             self._effects[key] = effect
         return effect
 
-    def _prewarm(self) -> None:
-        for timbre in TIMBRES:
-            for note in range(NOTE_COUNT):
-                self._effect(timbre, note, 0)
+    def _start_prewarm(self) -> None:
+        """Prépare les notes de la mélodie une par une, sans bloquer l'interface au démarrage."""
+        self._warm = [("soft", scale_semitone(i, self.composer.key)) for i in range(NOTE_COUNT)]
+        self._warm += [("pluck", scale_semitone(i, self.composer.key)) for i in range(NOTE_COUNT)]
+        self._warm += [("bell", scale_semitone(i, self.composer.key)) for i in range(NOTE_COUNT)]
+        QTimer.singleShot(0, self._prewarm_one)
+
+    def _prewarm_one(self) -> None:
+        if not self._warm:
+            return
+        timbre, semitone = self._warm.pop(0)
+        self._effect(timbre, semitone, 0)
+        QTimer.singleShot(4, self._prewarm_one)
